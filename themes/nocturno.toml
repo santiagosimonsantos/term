@@ -9,6 +9,9 @@ ansi   = ["#1a1a1a", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56
 bright = ["#5c6370", "#ff7b86", "#b5e890", "#ffd68a", "#82c4ff", "#de9bff", "#7fd6e0", "#ffffff"]
 
 [ui]
+bg      = "#0d0d0f"
+fg      = "#d6d6d6"
+accent  = "#f5a97f"
 sidebar = { bg = "#111114", fg = "#c8c8c8" }
 border  = { focus = "#f5a97f", idle = "#26262b" }
 tab     = { active = "#1c1c21", idle = "#111114" }

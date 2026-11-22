@@ -1,21 +1,21 @@
 [terminal]
-background = "#0d0d0f"
-foreground = "#d6d6d6"
-cursor     = "#f5a97f"
-selection  = "#2a2f3a"
-ansi   = ["#1a1a1a", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf"]
-bright = ["#5c6370", "#ff7b86", "#b5e890", "#ffd68a", "#82c4ff", "#de9bff", "#7fd6e0", "#ffffff"]
+background = "#101012"
+foreground = "#cccccc"
+cursor     = "#cccccc"
+selection  = "#30343f"
+ansi   = ["#181818", "#cc4444", "#44aa44", "#cc9933", "#4477cc", "#aa44aa", "#44aaaa", "#bbbbbb"]
+bright = ["#555555", "#ee6666", "#66cc66", "#eecc55", "#6699ee", "#cc66cc", "#66cccc", "#eeeeee"]
 
 [ui]
-bg      = "#0d0d0f"
-fg      = "#d6d6d6"
-surface = "#141418"
+bg      = "#101012"
+fg      = "#cccccc"
+surface = "#16161a"
 muted   = "#7a7f8a"
-accent  = "#f5a97f"
-sidebar   = { bg = "#111114", fg = "#c8c8c8", opacity = 1.0 }
-statusbar = { bg = "#111114", fg = "#abb2bf", opacity = 1.0 }
-border    = { focus = "#f5a97f", idle = "#26262b" }
-tab       = { active = "#1c1c21", idle = "#111114", fg = "#7a7f8a", active_fg = "#d6d6d6" }
+accent  = "#7799cc"
+sidebar   = { bg = "#141417", fg = "#c0c0c0", opacity = 1.0 }
+statusbar = { bg = "#141417", fg = "#a8a8a8", opacity = 1.0 }
+border    = { focus = "#7799cc", idle = "#2a2a30" }
+tab       = { active = "#1e1e24", idle = "#141417", fg = "#7a7f8a", active_fg = "#d6d6d6" }
 
 [agents]
-state = { working = "#61afef", waiting = "#e5c07b", error = "#e06c75", done = "#98c379" }
+state = { working = "#4477cc", waiting = "#cc9933", error = "#cc4444", done = "#44aa44" }
