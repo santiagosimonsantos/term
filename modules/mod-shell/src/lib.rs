@@ -1,11 +1,12 @@
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 
 use term_core::{
     CellAttrs, Command, Component, Ctx, Effect, Event, Handled, Key, KeyEvent, Mods, Module,
-    ModuleRegistry, MouseButton, MouseKind, NamedKey, Point, Prim, Rect, Scene, Size, Theme,
+    ModuleRegistry, MouseButton, MouseKind, NamedKey, Point, Prim, Rect, Scene, ScrollUnit, Size,
+    Theme,
 };
 use term_core::{CellGrid, Color};
 use term_pty::{Pty, SpawnOptions};
@@ -34,62 +35,19 @@ struct ShellPalette {
     selection: Color,
 }
 
-#[derive(Default)]
-struct Modes {
-    state: u8,
-    params: Vec<u8>,
-    application_cursor: bool,
-    bracketed_paste: bool,
-}
-
-impl Modes {
-    fn feed(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            match self.state {
-                0 if byte == 0x1b => self.state = 1,
-                1 if byte == b'[' => {
-                    self.params.clear();
-                    self.state = 2;
-                }
-                1 => self.state = u8::from(byte == 0x1b),
-                2 if (0x40..=0x7e).contains(&byte) => {
-                    self.finish_csi(byte);
-                    self.state = 0;
-                }
-                2 if self.params.len() < 128 => self.params.push(byte),
-                2 => self.state = 0,
-                _ => self.state = 0,
-            }
-        }
-    }
-
-    fn finish_csi(&mut self, final_byte: u8) {
-        if !matches!(final_byte, b'h' | b'l') || self.params.first() != Some(&b'?') {
-            return;
-        }
-        let enabled = final_byte == b'h';
-        for value in self.params[1..].split(|byte| *byte == b';') {
-            match value {
-                b"1" => self.application_cursor = enabled,
-                b"2004" => self.bracketed_paste = enabled,
-                _ => {}
-            }
-        }
-    }
-}
-
 struct Shell {
     pty: Option<Pty>,
     reader: Option<JoinHandle<()>>,
     vt: Arc<Mutex<Vt>>,
-    modes: Arc<Mutex<Modes>>,
     view: Arc<Mutex<ViewState>>,
     active: Arc<Mutex<Option<Weak<Mutex<ViewState>>>>>,
     selection_start: Option<(usize, usize)>,
     selection_end: Option<(usize, usize)>,
-    pending_alt: bool,
-    origin: Point,
-    cell: Size,
+    ignore_next_text: bool,
+    scroll_remainder: f32,
+    cell_size: Size,
+    cols: u16,
+    rows: u16,
     damaged: bool,
 }
 
@@ -108,8 +66,22 @@ impl Module for ShellModule {
         reg.token("terminal.background", None);
         reg.token("terminal.cursor", None);
         reg.token("terminal.selection", None);
-        reg.token("terminal.ansi", None);
-        reg.token("terminal.bright", None);
+        reg.token("terminal.ansi.0", None);
+        reg.token("terminal.ansi.1", None);
+        reg.token("terminal.ansi.2", None);
+        reg.token("terminal.ansi.3", None);
+        reg.token("terminal.ansi.4", None);
+        reg.token("terminal.ansi.5", None);
+        reg.token("terminal.ansi.6", None);
+        reg.token("terminal.ansi.7", None);
+        reg.token("terminal.bright.0", None);
+        reg.token("terminal.bright.1", None);
+        reg.token("terminal.bright.2", None);
+        reg.token("terminal.bright.3", None);
+        reg.token("terminal.bright.4", None);
+        reg.token("terminal.bright.5", None);
+        reg.token("terminal.bright.6", None);
+        reg.token("terminal.bright.7", None);
         reg.token("shell.selection", Some("terminal.selection"));
         reg.key("ctrl+shift+c", "shell.copy");
         reg.key("ctrl+shift+v", "shell.paste");
@@ -182,8 +154,17 @@ impl Component for Shell {
         }
         match ev {
             Event::Key(key) => self.key(*key),
-            Event::Text(text) => self.write_text(text, false),
-            Event::Paste(text) => self.write_text(text, true),
+            Event::Text(text) => {
+                if std::mem::take(&mut self.ignore_next_text) {
+                    Handled::Yes
+                } else {
+                    self.write_text(text, false)
+                }
+            }
+            Event::Paste(text) => {
+                self.ignore_next_text = false;
+                self.write_text(text, true)
+            }
             Event::Mouse(mouse) => self.mouse(*mouse, cx),
             Event::Focus(false) => {
                 if let Ok(mut active) = self.active.lock()
@@ -202,25 +183,42 @@ impl Component for Shell {
     }
 
     fn draw(&mut self, area: Rect, scene: &mut Scene, theme: &Theme) {
-        if let Ok(mut view) = self.view.lock()
-            && let Some(scroll) = view.scroll.take()
-        {
+        let scroll = self
+            .view
+            .lock()
+            .ok()
+            .and_then(|mut view| view.scroll.take());
+        if let Some(scroll) = scroll {
+            self.clear_selection();
             if let Ok(mut vt) = self.vt.lock() {
                 apply_scroll(&mut vt, scroll);
             }
             self.damaged = true;
         }
-        let Ok(vt) = self.vt.lock() else {
+        let cols = terminal_dimension(area.w, self.cell_size.w, 2);
+        let rows = terminal_dimension(area.h, self.cell_size.h, 1);
+        let Ok(mut vt) = self.vt.lock() else {
             return;
         };
+        if (cols, rows) != (self.cols, self.rows) {
+            vt.resize(cols, rows);
+            let px_w = pixel_dimension(area.w);
+            let px_h = pixel_dimension(area.h);
+            if let Some(pty) = &self.pty {
+                let _ = pty.resize(cols, rows, px_w, px_h);
+            }
+            self.cols = cols;
+            self.rows = rows;
+            self.selection_start = None;
+            self.selection_end = None;
+            if let Ok(mut view) = self.view.lock() {
+                view.selection = None;
+            }
+        }
         let palette = palette(theme);
         let mut grid = vt.grid(&palette.vt);
-        let cols = f32::from(grid.cols.max(1));
-        let rows = f32::from(grid.rows.max(1));
-        self.origin = Point::new(area.x, area.y);
-        self.cell = Size::new(area.w / cols, area.h / rows);
-        grid.origin = self.origin;
-        grid.cell = self.cell;
+        grid.origin = Point::new(area.x, area.y);
+        grid.cell = self.cell_size;
         self.apply_selection(&mut grid, palette.selection);
         if let Some((col, row, shape)) = vt.cursor()
             && let Some(cell) = grid
@@ -233,10 +231,7 @@ impl Component for Shell {
             }
         }
         scene.push(Prim::Grid(grid));
-        drop(vt);
-        if let Ok(mut vt) = self.vt.lock() {
-            vt.clear_damage();
-        }
+        vt.clear_damage();
         self.damaged = false;
     }
 
@@ -258,17 +253,28 @@ impl Drop for Shell {
 
 impl Shell {
     fn key(&mut self, key: KeyEvent) -> Handled {
+        self.ignore_next_text = false;
         if !key.pressed {
             return Handled::Yes;
         }
         let app_cursor = self
-            .modes
+            .vt
             .lock()
-            .is_ok_and(|modes| modes.application_cursor);
+            .map(|vt| vt.modes().application_cursor)
+            .unwrap_or(false);
         let bytes = match key.key {
+            Key::Char(_) if key.mods.contains(Mods::CTRL | Mods::ALT) => return Handled::No,
             Key::Char(ch) if key.mods.contains(Mods::CTRL) => control_byte(ch),
+            Key::Char(ch) if key.mods.contains(Mods::ALT) => {
+                self.write_alt_char(ch);
+                return Handled::Yes;
+            }
             Key::Char(_) => {
-                self.pending_alt = key.mods.contains(Mods::ALT);
+                return Handled::Yes;
+            }
+            Key::Named(NamedKey::Space) if key.mods.contains(Mods::CTRL) => Some(vec![0]),
+            Key::Named(NamedKey::Space) if key.mods.contains(Mods::ALT) => {
+                self.write_alt_char(' ');
                 return Handled::Yes;
             }
             Key::Named(NamedKey::Space) => return Handled::Yes,
@@ -285,14 +291,10 @@ impl Shell {
     }
 
     fn write_text(&mut self, text: &str, paste: bool) -> Handled {
-        let bracketed = self.modes.lock().is_ok_and(|modes| modes.bracketed_paste);
-        let alt = std::mem::take(&mut self.pending_alt);
+        let bracketed = self.vt.lock().is_ok_and(|vt| vt.modes().bracketed_paste);
         let mut bytes = Vec::with_capacity(text.len() + 13);
         if paste && bracketed {
             bytes.extend_from_slice(b"\x1b[200~");
-        }
-        if alt && !paste {
-            bytes.push(0x1b);
         }
         bytes.extend_from_slice(text.as_bytes());
         if paste && bracketed {
@@ -300,6 +302,15 @@ impl Shell {
         }
         self.write(&bytes);
         Handled::Yes
+    }
+
+    fn write_alt_char(&mut self, ch: char) {
+        let mut bytes = Vec::with_capacity(ch.len_utf8() + 1);
+        bytes.push(0x1b);
+        let mut utf8 = [0; 4];
+        bytes.extend_from_slice(ch.encode_utf8(&mut utf8).as_bytes());
+        self.write(&bytes);
+        self.ignore_next_text = true;
     }
 
     fn write(&mut self, bytes: &[u8]) {
@@ -311,22 +322,30 @@ impl Shell {
 
     fn mouse(&mut self, mouse: term_core::MouseEvent, cx: &mut Ctx) -> Handled {
         match mouse.kind {
-            MouseKind::Wheel { dy, .. } => {
-                if let Ok(mut vt) = self.vt.lock() {
-                    let amount = if dy.abs() >= 1.0 {
-                        dy.round() as i32
-                    } else {
-                        (dy / self.cell.h).round() as i32
-                    };
-                    vt.scroll(-amount);
+            MouseKind::Wheel { dy, unit, .. } => {
+                let lines = match unit {
+                    ScrollUnit::Lines => dy,
+                    ScrollUnit::Pixels => dy / self.cell_size.h,
+                };
+                self.scroll_remainder += lines;
+                let whole_lines = self.scroll_remainder.trunc() as i32;
+                self.scroll_remainder -= whole_lines as f32;
+                if whole_lines != 0 {
+                    self.clear_selection();
+                    if let Ok(mut vt) = self.vt.lock() {
+                        vt.scroll(-whole_lines);
+                    }
+                    self.damaged = true;
                 }
-                self.damaged = true;
                 Handled::Yes
             }
             MouseKind::Down(MouseButton::Left) => {
                 let position = self.cell_position(mouse.pos);
                 self.selection_start = Some(position);
-                self.selection_end = Some(position);
+                self.selection_end = None;
+                if let Ok(mut view) = self.view.lock() {
+                    view.selection = None;
+                }
                 self.damaged = true;
                 Handled::Yes
             }
@@ -336,7 +355,13 @@ impl Shell {
                 Handled::Yes
             }
             MouseKind::Up(MouseButton::Left) if self.selection_start.is_some() => {
-                self.selection_end = Some(self.cell_position(mouse.pos));
+                let end = self.cell_position(mouse.pos);
+                if self.selection_start == Some(end) {
+                    self.clear_selection();
+                    self.damaged = true;
+                    return Handled::Yes;
+                }
+                self.selection_end = Some(end);
                 let selection = self.selected_text();
                 if let Ok(mut view) = self.view.lock() {
                     view.selection = selection.clone();
@@ -352,13 +377,17 @@ impl Shell {
     }
 
     fn cell_position(&self, pos: Point) -> (usize, usize) {
-        let col = ((pos.x - self.origin.x) / self.cell.w.max(1.0))
-            .floor()
-            .max(0.0) as usize;
-        let row = ((pos.y - self.origin.y) / self.cell.h.max(1.0))
-            .floor()
-            .max(0.0) as usize;
+        let col = (pos.x / self.cell_size.w).floor().max(0.0) as usize;
+        let row = (pos.y / self.cell_size.h).floor().max(0.0) as usize;
         (col, row)
+    }
+
+    fn clear_selection(&mut self) {
+        self.selection_start = None;
+        self.selection_end = None;
+        if let Ok(mut view) = self.view.lock() {
+            view.selection = None;
+        }
     }
 
     fn selected_text(&self) -> Option<String> {
@@ -374,26 +403,10 @@ impl Shell {
             ansi: [Color::TRANSPARENT; 16],
         };
         let grid = vt.grid(&palette);
-        let first = start
-            .1
-            .min(end.1)
-            .min(usize::from(grid.rows.saturating_sub(1)));
-        let last = start
-            .1
-            .max(end.1)
-            .min(usize::from(grid.rows.saturating_sub(1)));
-        let left = start
-            .0
-            .min(end.0)
-            .min(usize::from(grid.cols.saturating_sub(1)));
-        let right = start
-            .0
-            .max(end.0)
-            .min(usize::from(grid.cols.saturating_sub(1)));
         let mut lines = Vec::new();
-        for row in first..=last {
+        for (row, first_col, last_col) in selection_ranges(&grid, start, end) {
             let mut line = String::new();
-            for col in left..=right {
+            for col in first_col..=last_col {
                 let cell = &grid.cells[row * usize::from(grid.cols) + col];
                 if !cell.attrs.contains(CellAttrs::WIDE_SPACER) {
                     line.push(cell.ch);
@@ -409,35 +422,81 @@ impl Shell {
         let (Some(start), Some(end)) = (self.selection_start, self.selection_end) else {
             return;
         };
-        let Ok(view) = self.view.lock() else {
-            return;
-        };
-        let left = start
-            .0
-            .min(end.0)
-            .min(usize::from(grid.cols.saturating_sub(1)));
-        let right = start
-            .0
-            .max(end.0)
-            .min(usize::from(grid.cols.saturating_sub(1)));
-        let top = start
-            .1
-            .min(end.1)
-            .min(usize::from(grid.rows.saturating_sub(1)));
-        let bottom = start
-            .1
-            .max(end.1)
-            .min(usize::from(grid.rows.saturating_sub(1)));
-        if view.selection.is_some() {
-            for row in top..=bottom {
-                for col in left..=right {
-                    if let Some(cell) = grid.cells.get_mut(row * usize::from(grid.cols) + col) {
-                        cell.bg = selection_color;
-                    }
+        for (row, first_col, last_col) in selection_ranges(grid, start, end) {
+            for col in first_col..=last_col {
+                if let Some(cell) = grid.cells.get_mut(row * usize::from(grid.cols) + col) {
+                    cell.bg = selection_color;
                 }
             }
         }
     }
+}
+
+fn selection_ranges(
+    grid: &CellGrid,
+    start: (usize, usize),
+    end: (usize, usize),
+) -> Vec<(usize, usize, usize)> {
+    let cols = usize::from(grid.cols);
+    let rows = usize::from(grid.rows);
+    if cols == 0 || rows == 0 {
+        return Vec::new();
+    }
+    let normalize = |(col, row): (usize, usize)| {
+        let row = row.min(rows - 1);
+        let mut col = col.min(cols - 1);
+        let cell = &grid.cells[row * cols + col];
+        if cell.attrs.contains(CellAttrs::WIDE_SPACER) && col > 0 {
+            col -= 1;
+        }
+        (col, row)
+    };
+    let start = normalize(start);
+    let end = normalize(end);
+    let (first, last) = if start <= end {
+        (start, end)
+    } else {
+        (end, start)
+    };
+    (first.1..=last.1)
+        .map(|row| {
+            let first_col = if row == first.1 { first.0 } else { 0 };
+            let mut last_col = if row == last.1 { last.0 } else { cols - 1 };
+            let last_cell = &grid.cells[row * cols + last_col];
+            if last_cell.attrs.contains(CellAttrs::WIDE) && last_col + 1 < cols {
+                last_col += 1;
+            }
+            (row, first_col, last_col)
+        })
+        .collect()
+}
+
+fn terminal_dimension(extent: f32, cell: f32, min: u16) -> u16 {
+    if !extent.is_finite() || extent <= 0.0 || !cell.is_finite() || cell <= 0.0 {
+        return min;
+    }
+    (extent / cell)
+        .floor()
+        .clamp(f32::from(min), f32::from(u16::MAX)) as u16
+}
+
+fn pixel_dimension(extent: f32) -> u16 {
+    if !extent.is_finite() || extent <= 0.0 {
+        return 0;
+    }
+    extent.round().clamp(1.0, f32::from(u16::MAX)) as u16
+}
+
+fn configured_cell_size(config: &serde_json::Value) -> Size {
+    let dimension = |key, default| {
+        config
+            .get(key)
+            .and_then(serde_json::Value::as_f64)
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .map(|value| (value as f32).clamp(1.0, f32::from(u16::MAX)))
+            .unwrap_or(default)
+    };
+    Size::new(dimension("cell_width", 8.0), dimension("cell_height", 16.0))
 }
 
 fn spawn_options(config: &serde_json::Value) -> SpawnOptions {
@@ -463,9 +522,7 @@ fn make_shell(
     let pty = Pty::spawn(&spawn_options(config)).ok()?;
     let reader = pty.reader().ok()?;
     let vt = Arc::new(Mutex::new(Vt::new(80, 24, 10_000)));
-    let modes = Arc::new(Mutex::new(Modes::default()));
     let reader_vt = vt.clone();
-    let reader_modes = modes.clone();
     let thread = thread::spawn(move || {
         let mut reader = reader;
         let mut bytes = [0u8; 4096];
@@ -473,11 +530,14 @@ fn make_shell(
             match reader.read(&mut bytes) {
                 Ok(0) => break,
                 Ok(len) => {
-                    if let Ok(mut terminal) = reader_vt.lock() {
+                    let replies = if let Ok(mut terminal) = reader_vt.lock() {
                         terminal.feed(&bytes[..len]);
-                    }
-                    if let Ok(mut state) = reader_modes.lock() {
-                        state.feed(&bytes[..len]);
+                        terminal.take_replies()
+                    } else {
+                        Vec::new()
+                    };
+                    if !replies.is_empty() && reader.write_all(&replies).is_err() {
+                        break;
                     }
                     waker.wake();
                 }
@@ -490,14 +550,15 @@ fn make_shell(
         pty: Some(pty),
         reader: Some(thread),
         vt,
-        modes,
         view: Arc::new(Mutex::new(ViewState::default())),
         active,
         selection_start: None,
         selection_end: None,
-        pending_alt: false,
-        origin: Point::default(),
-        cell: Size::new(1.0, 1.0),
+        ignore_next_text: false,
+        scroll_remainder: 0.0,
+        cell_size: configured_cell_size(config),
+        cols: 80,
+        rows: 24,
         damaged: true,
     })
 }
@@ -622,7 +683,9 @@ mod tests {
     fn options(script: &str) -> serde_json::Value {
         serde_json::json!({
             "program": "sh",
-            "args": ["-c", script]
+            "args": ["-c", script],
+            "cell_width": 1.0,
+            "cell_height": 1.0
         })
     }
 
@@ -643,6 +706,24 @@ mod tests {
         let Some(Prim::Grid(grid)) = scene.prims.first() else {
             return String::new();
         };
+        grid.cells
+            .chunks(usize::from(grid.cols))
+            .map(|row| row.iter().map(|cell| cell.ch).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn vt_text(shell: &Shell) -> String {
+        let Ok(vt) = shell.vt.lock() else {
+            return String::new();
+        };
+        let palette = Palette {
+            fg: Color::TRANSPARENT,
+            bg: Color::TRANSPARENT,
+            cursor: Color::TRANSPARENT,
+            ansi: [Color::TRANSPARENT; 16],
+        };
+        let grid = vt.grid(&palette);
         grid.cells
             .chunks(usize::from(grid.cols))
             .map(|row| row.iter().map(|cell| cell.ch).collect::<String>())
@@ -695,9 +776,9 @@ mod tests {
         wait_scene(&mut shell, &theme, "abc");
         let mut cx = Ctx::new(None, true, Waker::new(|| {}));
         for (pos, kind) in [
-            (Point::new(10.1, 20.1), MouseKind::Down(MouseButton::Left)),
-            (Point::new(12.1, 20.1), MouseKind::Move),
-            (Point::new(12.1, 20.1), MouseKind::Up(MouseButton::Left)),
+            (Point::new(0.1, 0.1), MouseKind::Down(MouseButton::Left)),
+            (Point::new(2.1, 0.1), MouseKind::Move),
+            (Point::new(2.1, 0.1), MouseKind::Up(MouseButton::Left)),
         ] {
             shell.on_event(
                 &Event::Mouse(MouseEvent {
@@ -712,6 +793,80 @@ mod tests {
     }
 
     #[test]
+    fn selection_is_linear_across_lines_and_click_does_not_copy() {
+        let theme = Theme::default();
+        let mut shell = shell("printf 'abc\\r\\ndef'; sleep 1");
+        wait_scene(&mut shell, &theme, "def");
+        let mut cx = Ctx::new(None, true, Waker::new(|| {}));
+        for (pos, kind) in [
+            (Point::new(1.1, 0.1), MouseKind::Down(MouseButton::Left)),
+            (Point::new(1.1, 1.1), MouseKind::Move),
+            (Point::new(1.1, 1.1), MouseKind::Up(MouseButton::Left)),
+        ] {
+            shell.on_event(
+                &Event::Mouse(MouseEvent {
+                    pos,
+                    kind,
+                    mods: Mods::NONE,
+                }),
+                &mut cx,
+            );
+        }
+        assert_eq!(
+            cx.take_effects(),
+            [Effect::CopyToClipboard("bc\nde".into())]
+        );
+        let palette = Palette {
+            fg: Color::TRANSPARENT,
+            bg: Color::TRANSPARENT,
+            cursor: Color::TRANSPARENT,
+            ansi: [Color::TRANSPARENT; 16],
+        };
+        let mut grid = shell.vt.lock().unwrap().grid(&palette);
+        let selection_color = Color::rgb8(1, 2, 3);
+        shell.apply_selection(&mut grid, selection_color);
+        assert_eq!(grid.cells[1].bg, selection_color);
+        let second_row = usize::from(grid.cols);
+        assert_eq!(grid.cells[second_row].bg, selection_color);
+        assert_ne!(grid.cells[second_row + 2].bg, selection_color);
+
+        shell.on_event(
+            &Event::Mouse(MouseEvent {
+                pos: Point::new(5.1, 0.1),
+                kind: MouseKind::Down(MouseButton::Left),
+                mods: Mods::NONE,
+            }),
+            &mut cx,
+        );
+        shell.on_event(
+            &Event::Mouse(MouseEvent {
+                pos: Point::new(5.1, 0.1),
+                kind: MouseKind::Up(MouseButton::Left),
+                mods: Mods::NONE,
+            }),
+            &mut cx,
+        );
+        assert!(cx.take_effects().is_empty());
+        let mut grid = shell.vt.lock().unwrap().grid(&palette);
+        shell.apply_selection(&mut grid, selection_color);
+        assert_ne!(grid.cells[1].bg, selection_color);
+    }
+
+    #[test]
+    fn selection_range_keeps_wide_characters_whole() {
+        let mut vt = Vt::new(4, 1, 0);
+        vt.feed("界a".as_bytes());
+        let palette = Palette {
+            fg: Color::TRANSPARENT,
+            bg: Color::TRANSPARENT,
+            cursor: Color::TRANSPARENT,
+            ansi: [Color::TRANSPARENT; 16],
+        };
+        let grid = vt.grid(&palette);
+        assert_eq!(selection_ranges(&grid, (1, 0), (1, 0)), [(0, 0, 1)]);
+    }
+
+    #[test]
     fn wheel_scrolls_the_terminal_view() {
         let theme = Theme::default();
         let mut shell = shell(
@@ -720,17 +875,71 @@ mod tests {
         wait_scene(&mut shell, &theme, "line30");
         let before = scene(&mut shell, &theme);
         assert!(text(&before).contains("line09"));
+        shell.selection_start = Some((0, 0));
+        shell.selection_end = Some((1, 0));
+        shell.view.lock().unwrap().selection = Some("line".into());
         let mut cx = Ctx::new(None, false, Waker::new(|| {}));
         shell.on_event(
             &Event::Mouse(MouseEvent {
                 pos: Point::new(0.0, 0.0),
-                kind: MouseKind::Wheel { dx: 0.0, dy: -1.0 },
+                kind: MouseKind::Wheel {
+                    dx: 0.0,
+                    dy: -1.0,
+                    unit: ScrollUnit::Lines,
+                },
                 mods: Mods::NONE,
             }),
             &mut cx,
         );
         let after = scene(&mut shell, &theme);
         assert!(text(&after).contains("line08"));
+        assert!(shell.selection_start.is_none());
+        assert!(shell.view.lock().unwrap().selection.is_none());
+    }
+
+    #[test]
+    fn fractional_line_and_pixel_wheels_accumulate() {
+        let theme = Theme::default();
+        let mut lines_shell = shell(
+            "i=1; while [ $i -le 30 ]; do printf 'line%02d\\r\\n' $i; i=$((i+1)); done; sleep 1",
+        );
+        wait_scene(&mut lines_shell, &theme, "line30");
+        let mut cx = Ctx::new(None, false, Waker::new(|| {}));
+        for unit in [ScrollUnit::Lines, ScrollUnit::Lines] {
+            lines_shell.on_event(
+                &Event::Mouse(MouseEvent {
+                    pos: Point::new(0.0, 0.0),
+                    kind: MouseKind::Wheel {
+                        dx: 0.0,
+                        dy: -0.5,
+                        unit,
+                    },
+                    mods: Mods::NONE,
+                }),
+                &mut cx,
+            );
+        }
+        assert!(text(&scene(&mut lines_shell, &theme)).contains("line08"));
+
+        let mut shell = shell(
+            "i=1; while [ $i -le 30 ]; do printf 'line%02d\\r\\n' $i; i=$((i+1)); done; sleep 1",
+        );
+        wait_scene(&mut shell, &theme, "line30");
+        for _ in 0..2 {
+            shell.on_event(
+                &Event::Mouse(MouseEvent {
+                    pos: Point::new(0.0, 0.0),
+                    kind: MouseKind::Wheel {
+                        dx: 0.0,
+                        dy: -0.5,
+                        unit: ScrollUnit::Pixels,
+                    },
+                    mods: Mods::NONE,
+                }),
+                &mut cx,
+            );
+        }
+        assert!(text(&scene(&mut shell, &theme)).contains("line08"));
     }
 
     #[test]
@@ -738,14 +947,32 @@ mod tests {
         let theme = Theme::default();
         let mut shell = shell("stty raw -echo; printf '\\033[?2004hREADY'; cat -v");
         wait_scene(&mut shell, &theme, "READY");
-        assert!(shell.modes.lock().unwrap().bracketed_paste);
+        assert!(shell.vt.lock().unwrap().modes().bracketed_paste);
         let mut cx = Ctx::new(None, true, Waker::new(|| {}));
         shell.on_event(&Event::Paste("paste".into()), &mut cx);
         wait_scene(&mut shell, &theme, "^[[200~paste^[[201~");
     }
 
     #[test]
-    fn alt_text_is_prefixed_with_escape() {
+    fn alt_key_is_written_without_a_text_event() {
+        let theme = Theme::default();
+        let mut shell = shell("stty raw -echo; printf READY; cat -v");
+        wait_scene(&mut shell, &theme, "READY");
+        let mut cx = Ctx::new(None, true, Waker::new(|| {}));
+        shell.on_event(
+            &Event::Key(KeyEvent {
+                key: Key::Char('x'),
+                mods: Mods::ALT,
+                pressed: true,
+                repeat: false,
+            }),
+            &mut cx,
+        );
+        wait_scene(&mut shell, &theme, "^[x");
+    }
+
+    #[test]
+    fn alt_text_event_does_not_duplicate_the_key() {
         let theme = Theme::default();
         let mut shell = shell("stty raw -echo; printf READY; cat -v");
         wait_scene(&mut shell, &theme, "READY");
@@ -761,20 +988,75 @@ mod tests {
         );
         shell.on_event(&Event::Text("x".into()), &mut cx);
         wait_scene(&mut shell, &theme, "^[x");
+        thread::sleep(Duration::from_millis(50));
+        assert!(!text(&scene(&mut shell, &theme)).contains("^[xx"));
+    }
+
+    #[test]
+    fn control_and_alt_space_are_written() {
+        let theme = Theme::default();
+        let mut shell = shell("stty raw -echo; printf READY; cat -v");
+        wait_scene(&mut shell, &theme, "READY");
+        let mut cx = Ctx::new(None, true, Waker::new(|| {}));
+        for mods in [Mods::CTRL, Mods::ALT] {
+            shell.on_event(
+                &Event::Key(KeyEvent {
+                    key: Key::Named(NamedKey::Space),
+                    mods,
+                    pressed: true,
+                    repeat: false,
+                }),
+                &mut cx,
+            );
+        }
+        wait_scene(&mut shell, &theme, "^@^[ ");
+    }
+
+    #[test]
+    fn draw_resizes_the_vt_and_pty_from_configured_cell_size() {
+        let theme = Theme::default();
+        let mut config =
+            options("stty -echo; trap 'stty size' WINCH; stty size; printf READY; sleep 2");
+        config["cell_width"] = serde_json::json!(8.0);
+        config["cell_height"] = serde_json::json!(12.0);
+        let mut shell = make_shell(&config, Arc::new(Mutex::new(None)), Waker::new(|| {})).unwrap();
+        wait_scene(&mut shell, &theme, "READY");
+        let mut scene = Scene::default();
+        shell.draw(Rect::new(0.0, 0.0, 160.0, 48.0), &mut scene, &theme);
+        let Prim::Grid(grid) = &scene.prims[0] else {
+            panic!("expected grid scene");
+        };
+        assert_eq!((grid.cols, grid.rows), (20, 4));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !vt_text(&shell).contains("4 20") {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for resized PTY"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn device_status_query_reply_is_written_to_the_pty() {
+        let theme = Theme::default();
+        let mut shell =
+            shell("stty raw -echo; printf '\\033[6n'; dd bs=1 count=6 2>/dev/null | cat -v");
+        wait_scene(&mut shell, &theme, "^[[1;1R");
     }
 
     #[test]
     fn application_cursor_mode_selects_application_sequences() {
-        let mut modes = Modes::default();
-        modes.feed(b"\x1b[?1h");
-        assert!(modes.application_cursor);
+        let mut vt = Vt::new(80, 24, 0);
+        vt.feed(b"\x1b[?1h");
+        assert!(vt.modes().application_cursor);
         assert_eq!(
-            named_key_bytes(NamedKey::Up, modes.application_cursor),
+            named_key_bytes(NamedKey::Up, vt.modes().application_cursor),
             Some(b"\x1bOA".to_vec())
         );
-        modes.feed(b"\x1b[?1l");
+        vt.feed(b"\x1b[?1l");
         assert_eq!(
-            named_key_bytes(NamedKey::Up, modes.application_cursor),
+            named_key_bytes(NamedKey::Up, vt.modes().application_cursor),
             Some(b"\x1b[A".to_vec())
         );
     }
