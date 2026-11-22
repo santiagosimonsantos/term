@@ -25,9 +25,11 @@ const APP_COMMANDS: [(&str, &str); 4] = [
 const SIDE_ZONE: f32 = 240.0;
 const EDGE_ZONE: f32 = 24.0;
 const MAX_CHAINED_COMMANDS: usize = 64;
+const MAX_REQUESTS_PER_WAKE: usize = 32;
 
 struct Instance {
     module: usize,
+    kind: String,
     comp: Box<dyn Component>,
     scene: Scene,
     area: Option<Rect>,
@@ -103,7 +105,7 @@ impl App {
 
     /// Creates the components of the configured layout; call once the environment for child processes is set.
     pub fn start(&mut self) {
-        self.layout = self.build_layout(&self.loaded.config.layout.clone());
+        self.layout = self.build_layout(&self.loaded.config.layout.clone(), &mut Vec::new());
         self.focus = first_slot(&self.layout.center);
         self.dirty_all = true;
     }
@@ -124,8 +126,39 @@ impl App {
     }
 
     pub fn reload_config(&mut self) {
+        let old = self.loaded.config.layout.clone();
         self.loaded = self.loaded.reload(&self.config_dir);
         self.apply_config();
+        if self.loaded.config.layout != old {
+            self.relayout();
+        }
+    }
+
+    /// Rebuilds the base layout from config, keeping instances whose component kind is unchanged.
+    fn relayout(&mut self) {
+        let mut pool = Vec::new();
+        slots(&self.layout.center, &mut pool);
+        for z in &self.layout.zones {
+            slots(&z.node, &mut pool);
+        }
+        let cfg = self.loaded.config.layout.clone();
+        let overlay = self.layout.overlay.take();
+        self.layout = self.build_layout(&cfg, &mut pool);
+        self.layout.overlay = overlay;
+        for s in pool {
+            self.instances.remove(&s);
+            if self.grab == Some(s) {
+                self.grab = None;
+            }
+            if self.focus_before_overlay == Some(s) {
+                self.focus_before_overlay = first_slot(&self.layout.center);
+            }
+            if self.focus == Some(s) {
+                self.focus = None;
+                self.set_focus(first_slot(&self.layout.center));
+            }
+        }
+        self.dirty_all = true;
     }
 
     fn apply_config(&mut self) {
@@ -147,13 +180,13 @@ impl App {
         self.dirty_all = true;
     }
 
-    fn build_layout(&mut self, cfg: &LayoutConfig) -> Layout {
+    fn build_layout(&mut self, cfg: &LayoutConfig, pool: &mut Vec<SlotId>) -> Layout {
         let kind = cfg.center.trim();
         let kind = kind
             .strip_prefix("tabs(")
             .and_then(|k| k.strip_suffix(')'))
             .unwrap_or(kind);
-        let center = self.create(kind).map_or_else(empty, Node::Slot);
+        let center = self.reuse(kind, pool).map_or_else(empty, Node::Slot);
         let mut layout = Layout::new(center);
         let zones = [
             (ZoneSide::Left, &cfg.left, SIDE_ZONE),
@@ -163,7 +196,7 @@ impl App {
         ];
         for (side, z, size) in zones {
             let Some(z) = z else { continue };
-            if let Some(slot) = self.create(&z.component) {
+            if let Some(slot) = self.reuse(&z.component, pool) {
                 layout.zones.push(Zone {
                     name: z.component.clone(),
                     side,
@@ -174,6 +207,16 @@ impl App {
             }
         }
         layout
+    }
+
+    fn reuse(&mut self, kind: &str, pool: &mut Vec<SlotId>) -> Option<SlotId> {
+        let found = pool
+            .iter()
+            .position(|s| self.instances.get(s).is_some_and(|i| i.kind == kind));
+        match found {
+            Some(i) => Some(pool.swap_remove(i)),
+            None => self.create(kind),
+        }
     }
 
     fn create(&mut self, kind: &str) -> Option<SlotId> {
@@ -194,6 +237,7 @@ impl App {
             slot,
             Instance {
                 module,
+                kind: kind.to_owned(),
                 comp,
                 scene: Scene::default(),
                 area: None,
@@ -211,10 +255,14 @@ impl App {
     }
 
     pub fn serve(&mut self, requests: &Receiver<Request>) {
-        while let Ok(req) = requests.try_recv() {
+        for _ in 0..MAX_REQUESTS_PER_WAKE {
+            let Ok(req) = requests.try_recv() else {
+                return;
+            };
             let r = self.run(req.command);
             let _ = req.reply.send(r);
         }
+        self.waker.wake();
     }
 
     fn dispatch(&mut self, cmd: &Command, queue: &mut VecDeque<Effect>) -> Result<(), String> {
@@ -370,12 +418,12 @@ impl App {
         }
     }
 
+    /// Only the `Text` right after a bound key is dropped; any other event disarms that.
     pub fn input(&mut self, ev: Event) {
+        let swallow = std::mem::take(&mut self.swallow_text);
         match ev {
+            Event::Text(_) if swallow => {}
             Event::Key(k) => {
-                if k.pressed {
-                    self.swallow_text = false;
-                }
                 if k.pressed
                     && k.mods == Mods::NONE
                     && k.key == Key::Named(NamedKey::Escape)
@@ -398,7 +446,6 @@ impl App {
                 }
                 self.send_focus(&Event::Key(k));
             }
-            Event::Text(_) if std::mem::take(&mut self.swallow_text) => {}
             Event::Mouse(m) => self.mouse(m),
             other => self.send_focus(&other),
         }

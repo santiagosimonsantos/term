@@ -330,3 +330,68 @@ fn without_modules_the_window_is_just_the_theme_background() {
     app.input(key("a"));
     assert!(!app.needs_frame());
 }
+
+#[test]
+fn bound_key_without_text_does_not_eat_later_text() {
+    let (mut app, s) = app_with(with_sidebar(), &[("ctrl+t", "window.opacity 1")]);
+    app.input(key("ctrl+t"));
+    app.input(key("a"));
+    app.input(Event::Text("a".into()));
+    assert_eq!(
+        log(&s),
+        ["probe key focused=true", "probe text a focused=true"]
+    );
+}
+
+#[test]
+fn reload_applies_layout_and_keeps_unchanged_instances() {
+    let (mut app, s) = app_with(with_sidebar(), &[]);
+    let dir = std::env::temp_dir().join(format!("term-app-relayout-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("config.toml"),
+        "[layout]\ncenter = \"panel\"\nleft = { component = \"sidebar\", width = 50, visible = false }\n",
+    )
+    .unwrap();
+    app.config_dir = dir.clone();
+    let sidebar = app.layout.zones[0].node.clone();
+    let center = app.layout.center.clone();
+    app.reload_config();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(app.layout.zones[0].node, sidebar);
+    assert_eq!(
+        (app.layout.zones[0].size, app.layout.zones[0].visible),
+        (50.0, false)
+    );
+    assert_ne!(app.layout.center, center);
+    assert_eq!(app.instances.len(), 2);
+    app.input(key("a"));
+    assert_eq!(log(&s).last().unwrap(), "panel key focused=true");
+}
+
+#[test]
+fn serve_answers_a_bounded_batch_and_wakes_for_the_rest() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (mut app, _) = app_with(with_sidebar(), &[]);
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let w = wakes.clone();
+    app.waker = Waker::new(move || {
+        w.fetch_add(1, Ordering::SeqCst);
+    });
+    let (tx, rx) = mpsc::channel();
+    let (rtx, rrx) = mpsc::channel();
+    for _ in 0..MAX_REQUESTS_PER_WAKE + 8 {
+        tx.send(Request {
+            command: Command::parse("window.opacity 1").unwrap(),
+            reply: rtx.clone(),
+        })
+        .unwrap();
+    }
+    app.serve(&rx);
+    assert_eq!(rrx.try_iter().count(), MAX_REQUESTS_PER_WAKE);
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    app.serve(&rx);
+    assert_eq!(rrx.try_iter().count(), 8);
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+}

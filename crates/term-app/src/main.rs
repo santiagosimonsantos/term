@@ -92,7 +92,15 @@ impl PlatformApp for Gui {
 
     fn on_wake(&mut self, ctx: &mut WindowContext<'_>) {
         if self.config_dirty.swap(false, Ordering::SeqCst) {
+            let old = self.app.config().window.clone();
             self.app.reload_config();
+            let new = &self.app.config().window;
+            if new.blur != old.blur {
+                ctx.set_blur(new.blur);
+            }
+            if new.decorations != old.decorations {
+                log("window.decorations requires restart");
+            }
             if let Some(r) = self.renderer.as_mut() {
                 r.set_fonts(fonts(&self.app.config().font));
             }
