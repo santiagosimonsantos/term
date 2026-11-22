@@ -16,7 +16,7 @@ pub use color::Color;
 pub use command::{Command, CommandSpec};
 pub use event::{
     BusEvent, Event, Handled, Key, KeyChord, KeyEvent, Mods, MouseButton, MouseEvent, MouseKind,
-    NamedKey,
+    NamedKey, ScrollUnit,
 };
 pub use geom::{Point, Rect, Size};
 pub use layout::{Axis, Header, Layout, Node, Overlay, OverlayArea, SlotId, Zone, ZoneSide};
