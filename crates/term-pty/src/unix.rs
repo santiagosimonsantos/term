@@ -11,6 +11,11 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
+const TIOCSCTTY: libc::c_ulong = 0x20007461;
+#[cfg(not(target_os = "macos"))]
+const TIOCSCTTY: libc::c_ulong = libc::TIOCSCTTY as libc::c_ulong;
+
 pub struct SpawnOptions {
     pub program: Option<OsString>,
     pub args: Vec<OsString>,
@@ -70,7 +75,11 @@ impl Pty {
         let program = match options.program.as_deref() {
             Some(program) => program,
             None => {
-                default_program = std::env::var_os("SHELL")
+                default_program = options
+                    .env
+                    .get(OsStr::new("SHELL"))
+                    .cloned()
+                    .or_else(|| std::env::var_os("SHELL"))
                     .filter(|value| !value.is_empty())
                     .unwrap_or_else(|| OsString::from("/bin/sh"));
                 &default_program
@@ -90,38 +99,28 @@ impl Pty {
         command.stdout(Stdio::from(slave.try_clone()?));
         command.stderr(Stdio::from(slave));
         unsafe {
-            command.pre_exec(move || {
+            command.pre_exec(|| {
                 if libc::setsid() < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                let fd = libc::open(slave_name.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
-                if fd < 0 {
+                if libc::ioctl(libc::STDIN_FILENO, TIOCSCTTY, 0) < 0 {
                     return Err(io::Error::last_os_error());
-                }
-                for target in 0..=2 {
-                    if libc::dup2(fd, target) < 0 {
-                        let error = io::Error::last_os_error();
-                        libc::close(fd);
-                        return Err(error);
-                    }
-                }
-                if fd > 2 {
-                    libc::close(fd);
                 }
                 Ok(())
             });
         }
         let child = command.spawn()?;
         let pid = child.id();
+        drop(command);
         Ok(Self { master, child, pid })
     }
 
-    pub fn reader(&mut self) -> &mut File {
-        &mut self.master
+    pub fn reader(&self) -> io::Result<File> {
+        self.master.try_clone()
     }
 
-    pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.master.write_all(bytes)
+    pub fn write(&self, bytes: &[u8]) -> io::Result<()> {
+        (&self.master).write_all(bytes)
     }
 
     pub fn resize(&self, cols: u16, rows: u16, px_w: u16, px_h: u16) -> io::Result<()> {
@@ -170,6 +169,9 @@ mod tests {
     use super::{Pty, SpawnOptions};
     use std::ffi::OsString;
     use std::io::{self, Read};
+    use std::os::fd::AsRawFd;
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     fn command(args: &[&str]) -> SpawnOptions {
         SpawnOptions {
@@ -179,14 +181,37 @@ mod tests {
         }
     }
 
-    fn read_all(pty: &mut Pty) -> io::Result<Vec<u8>> {
+    fn read_all(reader: &mut std::fs::File) -> io::Result<Vec<u8>> {
         let mut output = Vec::new();
         let mut buffer = [0; 256];
+        let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            match pty.reader().read(&mut buffer) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let mut descriptor = libc::pollfd {
+                fd: reader.as_raw_fd(),
+                events: libc::POLLIN | libc::POLLHUP,
+                revents: 0,
+            };
+            let timeout = remaining.as_millis().min(i32::MAX as u128) as i32;
+            let ready = unsafe { libc::poll(&mut descriptor, 1, timeout) };
+            if ready == 0 {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            if ready < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            match reader.read(&mut buffer) {
                 Ok(0) => return Ok(output),
                 Ok(length) => output.extend_from_slice(&buffer[..length]),
                 Err(error) if error.raw_os_error() == Some(libc::EIO) => return Ok(output),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(error),
             }
         }
@@ -194,18 +219,27 @@ mod tests {
 
     #[test]
     fn reads_child_output() {
-        let mut pty = Pty::spawn(&command(&["-c", "echo hola"])).unwrap();
-        let output = read_all(&mut pty).unwrap();
+        let pty = Pty::spawn(&command(&["-c", "echo hola"])).unwrap();
+        let mut reader = pty.reader().unwrap();
+        let output = read_all(&mut reader).unwrap();
         assert!(String::from_utf8_lossy(&output).contains("hola"));
     }
 
     #[test]
     fn resizes_terminal() {
-        let mut pty = Pty::spawn(&command(&["-c", "read line; stty size"])).unwrap();
+        let pty = Pty::spawn(&command(&[
+            "-c",
+            "read line; stty size; printf '%s\\n' \"$line\"",
+        ]))
+        .unwrap();
+        let mut reader = pty.reader().unwrap();
+        let reader_thread = thread::spawn(move || read_all(&mut reader));
         pty.resize(100, 30, 0, 0).unwrap();
-        pty.write(b"\n").unwrap();
-        let output = read_all(&mut pty).unwrap();
-        assert!(String::from_utf8_lossy(&output).contains("30 100"));
+        pty.write(b"hola\n").unwrap();
+        let output = reader_thread.join().unwrap().unwrap();
+        let output = String::from_utf8_lossy(&output);
+        assert!(output.contains("30 100"));
+        assert!(output.contains("hola"));
     }
 
     #[test]
@@ -214,5 +248,17 @@ mod tests {
         let pid = pty.pid() as libc::pid_t;
         drop(pty);
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    }
+
+    #[test]
+    fn defaults_to_login_shell_and_sets_term() {
+        let mut options = SpawnOptions::default();
+        options.env.insert("SHELL".into(), "/bin/sh".into());
+        let pty = Pty::spawn(&options).unwrap();
+        let mut reader = pty.reader().unwrap();
+        let reader_thread = thread::spawn(move || read_all(&mut reader));
+        pty.write(b"printf '%s\\n' \"$TERM\"; exit\n").unwrap();
+        let output = reader_thread.join().unwrap().unwrap();
+        assert!(String::from_utf8_lossy(&output).contains("xterm-256color"));
     }
 }
