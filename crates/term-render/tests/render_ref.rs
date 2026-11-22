@@ -412,3 +412,51 @@ fn hidpi_scale_doubles_rendered_region() {
     assert_eq!(inside_a, 255);
     assert_eq!(outside_a, 0);
 }
+
+#[test]
+fn monospace_grid_renders_contiguous_cells_even_with_missing_font_name() {
+    let Some((_guard, gpu)) = require_gpu() else {
+        return;
+    };
+    let fonts = Fonts::new("NoSuchFontFamilyXYZ", 14.0, 1.2)
+        .with_font_bytes(include_bytes!("fonts/LiberationMono-Regular.ttf").as_slice());
+    let mut fallback = Renderer::new(
+        &gpu.device,
+        &gpu.queue,
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        fonts,
+    );
+    let mut exact = Renderer::new(
+        &gpu.device,
+        &gpu.queue,
+        wgpu::TextureFormat::Rgba8UnormSrgb,
+        test_fonts(),
+    );
+
+    let cell = fallback.cell_size();
+    assert_eq!(cell, exact.cell_size());
+
+    let text = "MMMM|||| iiii";
+    let cells: Vec<Cell> = text
+        .chars()
+        .map(|ch| Cell {
+            ch,
+            extra: "".into(),
+            fg: c("#ffffff"),
+            bg: c("#0d0d0f"),
+            attrs: CellAttrs::default(),
+        })
+        .collect();
+    let mut scene = Scene::default();
+    scene.push(Prim::Grid(CellGrid {
+        origin: Point::new(8.0, 8.0),
+        cell,
+        cols: cells.len() as u16,
+        rows: 1,
+        cells,
+    }));
+
+    let rgba_fallback = render_to_rgba(&mut fallback, &scene, (160, 40), 1.0).unwrap();
+    let rgba_exact = render_to_rgba(&mut exact, &scene, (160, 40), 1.0).unwrap();
+    assert_eq!(rgba_fallback, rgba_exact);
+}

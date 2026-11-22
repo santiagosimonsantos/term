@@ -1,0 +1,1 @@
+TERM_SOCKET en la shell hija: $TMPDIR/t8/term/term-409543.sock
