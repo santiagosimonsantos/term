@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config, Term};
+use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{
     Color as VtColor, CursorShape as VtCursorShape, NamedColor, Processor,
 };
@@ -15,6 +15,12 @@ pub enum CursorShape {
     HollowBlock,
     Underline,
     Beam,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modes {
+    pub application_cursor: bool,
+    pub bracketed_paste: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -151,6 +157,14 @@ impl Vt {
             VtCursorShape::Hidden => return None,
         };
         Some((cursor.point.column.0 as u16, row as u16, shape))
+    }
+
+    pub fn modes(&self) -> Modes {
+        let mode = self.term.mode();
+        Modes {
+            application_cursor: mode.contains(TermMode::APP_CURSOR),
+            bracketed_paste: mode.contains(TermMode::BRACKETED_PASTE),
+        }
     }
 
     pub fn title(&self) -> Option<String> {
