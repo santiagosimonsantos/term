@@ -18,7 +18,7 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 | Id | Qué | Dueño | Criterio observable | Estado |
 |---|---|---|---|---|
 | T-1 | `term-pty`: lanzar shell, leer/escribir, redimensionar (unix) | codex | test que lanza `sh -c 'echo hola'` y lee `hola`; resize cambia `stty size` | hecho (a53ed46) |
-| T-2 | `term-vt`: bytes → rejilla sobre `alacritty_terminal` | codex | tests de reproducción: secuencias grabadas → rejilla esperada | en curso (codex) |
+| T-2 | `term-vt`: bytes → rejilla sobre `alacritty_terminal` | codex | tests de reproducción: secuencias grabadas → rejilla esperada | en curso (codex; CI bloqueada por SIGSEGV en term-render) |
 | T-3 | `term-config`: config + temas con herencia, valores por defecto, recarga en caliente, errores sin caerse | agy | test de herencia y de tema incompleto; recarga < 100 ms medida | hecho (13f33be) |
 | T-4 | `term-render`: `Scene` → píxeles con `wgpu`, atlas de glifos (`cosmic-text`), rectángulos | agy | captura fuera de pantalla comparada con imagen de referencia | hecho (75bba65) |
 | T-5 | `term-platform`: ventana, teclado, IME, portapapeles, DPI, transparencia y desenfoque (macOS y Linux) | agy | evidencia de ventana en ambos SO, con `opacity` 1.0 y 0.85, texto nítido en ambas | en curso (agy) |
