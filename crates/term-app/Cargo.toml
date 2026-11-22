@@ -1,0 +1,18 @@
+[package]
+name = "term-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "term"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+term-config = { path = "../term-config" }
+term-core = { path = "../term-core" }
+term-ipc = { path = "../term-ipc" }
+term-platform = { path = "../term-platform" }
+term-render = { path = "../term-render" }
+wgpu = "25"
