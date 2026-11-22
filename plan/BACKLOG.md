@@ -26,6 +26,7 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 | T-7 | `term-ipc` + `termctl`: canal de control con los comandos del registro | codex | `termctl run theme.set papel` cambia el tema en marcha | abierto |
 | T-8 | `term-app`: composición, features por módulo, bucle con daño | claude | binario arranca con y sin `mod-shell` | abierto |
 | T-9 | `tools/bench`: presupuestos de §9 | codex | informe con las 6 medidas en Linux y macOS | abierto |
+| R-1 | Tests de `term-render` sin GPU: un dispositivo compartido y serializado | agente (claude) | `cargo test -p term-render` 5 veces en el sandbox de codex sin `SIGSEGV` | hecho (fd6f390) |
 
 ## Ola 2: disposición y barras
 
