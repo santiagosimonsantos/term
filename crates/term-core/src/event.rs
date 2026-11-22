@@ -152,13 +152,20 @@ pub enum MouseKind {
     Down(MouseButton),
     Up(MouseButton),
     Move,
-    /// Lines when the device reports lines, pixels otherwise (already converted by the platform).
+    /// Mouse wheels report lines; touchpads report logical pixels.
     Wheel {
         dx: f32,
         dy: f32,
+        unit: ScrollUnit,
     },
     Enter,
     Leave,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollUnit {
+    Lines,
+    Pixels,
 }
 
 /// `pos` is relative to the component's area.

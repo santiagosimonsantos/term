@@ -1,4 +1,6 @@
-use term_core::{Event, Key, KeyEvent, Mods, MouseButton, MouseEvent, MouseKind, NamedKey, Point};
+use term_core::{
+    Event, Key, KeyEvent, Mods, MouseButton, MouseEvent, MouseKind, NamedKey, Point, ScrollUnit,
+};
 use winit::dpi::PhysicalPosition;
 use winit::event::{
     ElementState, Ime, KeyEvent as WinitKeyEvent, MouseButton as WinitMouseButton, MouseScrollDelta,
@@ -108,13 +110,13 @@ pub fn translate_wheel(
     mods: ModifiersState,
 ) -> Event {
     let s = scale.max(0.25);
-    let (dx, dy) = match delta {
-        MouseScrollDelta::LineDelta(dx, dy) => (dx, dy),
-        MouseScrollDelta::PixelDelta(p) => ((p.x / s) as f32, (p.y / s) as f32),
+    let (dx, dy, unit) = match delta {
+        MouseScrollDelta::LineDelta(dx, dy) => (dx, dy, ScrollUnit::Lines),
+        MouseScrollDelta::PixelDelta(p) => ((p.x / s) as f32, (p.y / s) as f32, ScrollUnit::Pixels),
     };
     Event::Mouse(MouseEvent {
         pos,
-        kind: MouseKind::Wheel { dx, dy },
+        kind: MouseKind::Wheel { dx, dy, unit },
         mods: translate_mods(mods),
     })
 }
@@ -351,7 +353,8 @@ mod tests {
                 pos,
                 kind: MouseKind::Wheel {
                     dx: 12.0,
-                    dy: -24.0
+                    dy: -24.0,
+                    unit: ScrollUnit::Pixels,
                 },
                 mods: Mods::SHIFT,
             })
@@ -440,7 +443,11 @@ mod tests {
             ),
             Event::Mouse(MouseEvent {
                 pos,
-                kind: MouseKind::Wheel { dx: 0.0, dy: 3.0 },
+                kind: MouseKind::Wheel {
+                    dx: 0.0,
+                    dy: 3.0,
+                    unit: ScrollUnit::Lines,
+                },
                 mods: Mods::NONE,
             })
         );
