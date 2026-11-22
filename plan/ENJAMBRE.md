@@ -15,6 +15,5 @@ Se edita y commitea **antes** de lanzar y al terminar un agente. Si unas rutas a
 | Agente | Orquestador | Encargo | Rutas | Worktree | Desde |
 |---|---|---|---|---|---|
 | codex | claude principal | T-1 | `crates/term-pty/` | `~/dev/terminal-wt/codex` | 2026-11-22 |
-| agy | claude principal | T-3 | `crates/term-config/`, `themes/` | `~/dev/terminal-wt/agy` | 2026-11-22 |
 
 ## Avisos
