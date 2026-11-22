@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use term_core::{
     Border, Cell, CellAttrs, CellGrid, Color, Image, Point, Prim, Rect, Scene, TextStyle, Weight,
@@ -13,7 +13,16 @@ fn test_fonts() -> Fonts {
         .with_font_bytes(include_bytes!("fonts/LiberationMono-Italic.ttf").as_slice())
 }
 
-fn require_gpu() -> Option<(wgpu::Device, wgpu::Queue, String)> {
+struct Gpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    name: String,
+}
+
+static GPU: OnceLock<Option<Gpu>> = OnceLock::new();
+static GPU_LOCK: Mutex<()> = Mutex::new(());
+
+fn init_gpu() -> Option<Gpu> {
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -39,7 +48,17 @@ fn require_gpu() -> Option<(wgpu::Device, wgpu::Queue, String)> {
     let info = adapter.get_info();
     let (device, queue) =
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
-    Some((device, queue, format!("{} ({:?})", info.name, info.backend)))
+    Some(Gpu {
+        device,
+        queue,
+        name: format!("{} ({:?})", info.name, info.backend),
+    })
+}
+
+fn require_gpu() -> Option<(MutexGuard<'static, ()>, &'static Gpu)> {
+    let guard = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = GPU.get_or_init(init_gpu).as_ref()?;
+    Some((guard, gpu))
 }
 
 fn c(hex: &str) -> Color {
@@ -265,13 +284,14 @@ fn cell_size_is_positive_and_scales() {
 
 #[test]
 fn offscreen_scene_matches_reference_image() {
-    let Some((device, queue, adapter_name)) = require_gpu() else {
+    let Some((_guard, gpu)) = require_gpu() else {
         return;
     };
-    eprintln!("adapter: {adapter_name}");
+    eprintln!("adapter: {}", gpu.name);
+    let (device, queue) = (&gpu.device, &gpu.queue);
 
     let fonts = test_fonts();
-    let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb, fonts);
+    let mut renderer = Renderer::new(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb, fonts);
     let cell = renderer.cell_size();
     let scene = build_test_scene(cell);
     let rgba = render_to_rgba(&mut renderer, &scene, (480, 320), 1.0).unwrap();
@@ -307,12 +327,13 @@ fn offscreen_scene_matches_reference_image() {
 
 #[test]
 fn opaque_text_over_translucent_background_and_image_cache() {
-    let Some((device, queue, _)) = require_gpu() else {
+    let Some((_guard, gpu)) = require_gpu() else {
         return;
     };
+    let (device, queue) = (&gpu.device, &gpu.queue);
     let mut renderer = Renderer::new(
-        &device,
-        &queue,
+        device,
+        queue,
         wgpu::TextureFormat::Rgba8UnormSrgb,
         test_fonts(),
     );
@@ -360,12 +381,13 @@ fn opaque_text_over_translucent_background_and_image_cache() {
 
 #[test]
 fn hidpi_scale_doubles_rendered_region() {
-    let Some((device, queue, _)) = require_gpu() else {
+    let Some((_guard, gpu)) = require_gpu() else {
         return;
     };
+    let (device, queue) = (&gpu.device, &gpu.queue);
     let mut renderer = Renderer::new(
-        &device,
-        &queue,
+        device,
+        queue,
         wgpu::TextureFormat::Rgba8UnormSrgb,
         test_fonts(),
     );
