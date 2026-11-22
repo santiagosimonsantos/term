@@ -49,6 +49,22 @@ struct ImageInstance {
     opacity: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenderOutcome {
+    pub needs_redraw: bool,
+}
+
+enum EmitStatus {
+    Ok,
+    Grew,
+    Full,
+}
+
+struct BatchOutcome {
+    grew: bool,
+    needs_redraw: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Scissor([u32; 4]);
 
@@ -356,9 +372,9 @@ impl Renderer {
         target: &wgpu::TextureView,
         size_px: (u32, u32),
         scale: f32,
-    ) {
+    ) -> RenderOutcome {
         if size_px.0 == 0 || size_px.1 == 0 {
-            return;
+            return RenderOutcome::default();
         }
         let scale = scale.max(0.25);
         self.frame += 1;
@@ -374,7 +390,7 @@ impl Renderer {
 
         self.atlas.reset_if_needed(&self.device, &self.tex_bgl);
 
-        loop {
+        let needs_redraw = loop {
             self.shapes.clear();
             self.glyphs.clear();
             self.images.clear();
@@ -383,10 +399,11 @@ impl Renderer {
             self.clip_stack
                 .push(Rect::new(0.0, 0.0, size_px.0 as f32, size_px.1 as f32));
 
-            if !self.build_batches(scene, size_px, scale) {
-                break;
+            let outcome = self.build_batches(scene, size_px, scale);
+            if !outcome.grew {
+                break outcome.needs_redraw;
             }
-        }
+        };
 
         let frame = self.frame;
         self.image_cache
@@ -482,6 +499,7 @@ impl Renderer {
             }
         }
         self.queue.submit(std::iter::once(encoder.finish()));
+        RenderOutcome { needs_redraw }
     }
 
     fn current_scissor(&self, size_px: (u32, u32)) -> Option<Scissor> {
@@ -497,7 +515,8 @@ impl Renderer {
         }
     }
 
-    fn build_batches(&mut self, scene: &Scene, size_px: (u32, u32), scale: f32) -> bool {
+    fn build_batches(&mut self, scene: &Scene, size_px: (u32, u32), scale: f32) -> BatchOutcome {
+        let mut needs_redraw = false;
         for prim in &scene.prims {
             match prim {
                 Prim::PushClip(rect) => {
@@ -613,23 +632,32 @@ impl Renderer {
                     let base_y = (pos.y * scale).round() as i32;
                     let mut grew = false;
                     for g in &glyphs {
-                        if self.emit_glyph(sc, g.cache_key, base_x + g.x, base_y + g.y, col) {
-                            grew = true;
-                            break;
+                        match self.emit_glyph(sc, g.cache_key, base_x + g.x, base_y + g.y, col) {
+                            EmitStatus::Ok => {}
+                            EmitStatus::Full => needs_redraw = true,
+                            EmitStatus::Grew => {
+                                grew = true;
+                                break;
+                            }
                         }
                     }
                     self.shaped_line = glyphs;
                     if grew {
-                        return true;
+                        return BatchOutcome {
+                            grew: true,
+                            needs_redraw: false,
+                        };
                     }
                 }
                 Prim::Grid(grid) => {
                     let Some(sc) = self.current_scissor(size_px) else {
                         continue;
                     };
-                    if self.build_grid(sc, grid, scale) {
-                        return true;
+                    let outcome = self.build_grid(sc, grid, scale);
+                    if outcome.grew {
+                        return outcome;
                     }
+                    needs_redraw |= outcome.needs_redraw;
                 }
                 Prim::Image {
                     rect,
@@ -657,10 +685,14 @@ impl Renderer {
                 }
             }
         }
-        false
+        BatchOutcome {
+            grew: false,
+            needs_redraw,
+        }
     }
 
-    fn build_grid(&mut self, sc: Scissor, grid: &term_core::CellGrid, scale: f32) -> bool {
+    fn build_grid(&mut self, sc: Scissor, grid: &term_core::CellGrid, scale: f32) -> BatchOutcome {
+        let mut needs_redraw = false;
         let cell_w = grid.cell.w * scale;
         let cell_h = grid.cell.h * scale;
         let ox = grid.origin.x * scale;
@@ -668,7 +700,10 @@ impl Renderer {
         let cols = grid.cols as usize;
         let rows = grid.rows as usize;
         if cols == 0 || rows == 0 || cell_w <= 0.0 || cell_h <= 0.0 {
-            return false;
+            return BatchOutcome {
+                grew: false,
+                needs_redraw: false,
+            };
         }
 
         for r in 0..rows {
@@ -762,8 +797,15 @@ impl Renderer {
                     let col = self.to_gpu_color(fg);
                     let gx = x.round() as i32 + s.x;
                     let gy = (y + s.baseline).round() as i32 + s.y;
-                    if self.emit_glyph(sc, s.cache_key, gx, gy, col) {
-                        return true;
+                    match self.emit_glyph(sc, s.cache_key, gx, gy, col) {
+                        EmitStatus::Ok => {}
+                        EmitStatus::Full => needs_redraw = true,
+                        EmitStatus::Grew => {
+                            return BatchOutcome {
+                                grew: true,
+                                needs_redraw: false,
+                            };
+                        }
                     }
                 }
             }
@@ -801,7 +843,10 @@ impl Renderer {
                 }
             }
         }
-        false
+        BatchOutcome {
+            grew: false,
+            needs_redraw,
+        }
     }
 
     fn push_rect_solid(&mut self, sc: Scissor, x: f32, y: f32, w: f32, h: f32, color: Color) {
@@ -826,25 +871,26 @@ impl Renderer {
         baseline_x: i32,
         baseline_y: i32,
         color: [f32; 4],
-    ) -> bool {
+    ) -> EmitStatus {
         let entry = match self.atlas.get(&cache_key) {
             Some(e) => e,
             None => {
                 let Some(bmp) = self.text.rasterize(cache_key) else {
-                    return false;
+                    return EmitStatus::Ok;
                 };
                 match self
                     .atlas
                     .insert(&self.device, &self.queue, &self.tex_bgl, cache_key, &bmp)
                 {
                     InsertResult::Ok(e) => e,
-                    InsertResult::Grew => return true,
-                    InsertResult::Skipped => return false,
+                    InsertResult::Grew => return EmitStatus::Grew,
+                    InsertResult::Full => return EmitStatus::Full,
+                    InsertResult::Oversized => return EmitStatus::Ok,
                 }
             }
         };
         if entry.width == 0 || entry.height == 0 {
-            return false;
+            return EmitStatus::Ok;
         }
         let gx = (baseline_x + entry.left) as f32;
         let gy = (baseline_y - entry.top) as f32;
@@ -857,7 +903,7 @@ impl Renderer {
                 is_color: if entry.is_color { 1.0 } else { 0.0 },
             },
         );
-        false
+        EmitStatus::Ok
     }
 
     fn push_shape(&mut self, sc: Scissor, inst: ShapeInstance) {
@@ -1058,8 +1104,17 @@ pub fn render_to_rgba(
     size_px: (u32, u32),
     scale: f32,
 ) -> Result<Vec<u8>, String> {
+    render_to_rgba_outcome(renderer, scene, size_px, scale).map(|(rgba, _)| rgba)
+}
+
+fn render_to_rgba_outcome(
+    renderer: &mut Renderer,
+    scene: &Scene,
+    size_px: (u32, u32),
+    scale: f32,
+) -> Result<(Vec<u8>, RenderOutcome), String> {
     if size_px.0 == 0 || size_px.1 == 0 {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), RenderOutcome::default()));
     }
     let format = if renderer.surface_srgb {
         wgpu::TextureFormat::Rgba8UnormSrgb
@@ -1081,7 +1136,7 @@ pub fn render_to_rgba(
         view_formats: &[],
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-    renderer.render(scene, &view, size_px, scale);
+    let outcome = renderer.render(scene, &view, size_px, scale);
 
     let bpp = 4u32;
     let unpadded = size_px.0 * bpp;
@@ -1140,7 +1195,7 @@ pub fn render_to_rgba(
     }
     drop(data);
     readback.unmap();
-    Ok(out)
+    Ok((out, outcome))
 }
 
 #[cfg(test)]
@@ -1257,7 +1312,60 @@ mod tests {
             },
         );
 
-        let rgba = render_to_rgba(&mut tiny, &scene, (100, 80), 1.0).unwrap();
+        let (rgba, outcome) = render_to_rgba_outcome(&mut tiny, &scene, (100, 80), 1.0).unwrap();
+        assert!(!outcome.needs_redraw);
         assert_eq!(rgba.len(), 100 * 80 * 4);
+        let bg_px = &rgba[(70 * 100 + 80) * 4..(70 * 100 + 80) * 4 + 4];
+        assert_eq!(bg_px, [13, 13, 15, 255]);
+    }
+
+    #[test]
+    fn max_size_atlas_resets_and_requests_redraw() {
+        let Some((device, queue)) = require_gpu_unit() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut capped = Renderer::with_atlas_sizes(&device, &queue, format, test_fonts(), 64, 64);
+        let mut large = Renderer::new(&device, &queue, format, test_fonts());
+
+        let mut scene1 = Scene::default();
+        scene1.rect(Rect::new(0.0, 0.0, 260.0, 60.0), Color::rgb8(13, 13, 15));
+        scene1.text(
+            Point::new(8.0, 12.0),
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+            TextStyle {
+                family: Some("Liberation Mono".into()),
+                size: 14.0,
+                weight: Weight::Regular,
+                italic: false,
+                color: Color::rgb8(230, 230, 235),
+            },
+        );
+        let (_, first_outcome) =
+            render_to_rgba_outcome(&mut capped, &scene1, (260, 60), 1.0).unwrap();
+        assert!(!first_outcome.needs_redraw);
+
+        let mut scene2 = Scene::default();
+        scene2.rect(Rect::new(0.0, 0.0, 260.0, 60.0), Color::rgb8(13, 13, 15));
+        scene2.text(
+            Point::new(8.0, 12.0),
+            "abcdefghijklmnopqrstuvwxyz",
+            TextStyle {
+                family: Some("Liberation Mono".into()),
+                size: 14.0,
+                weight: Weight::Regular,
+                italic: false,
+                color: Color::rgb8(230, 230, 235),
+            },
+        );
+        let (_, overflow_outcome) =
+            render_to_rgba_outcome(&mut capped, &scene2, (260, 60), 1.0).unwrap();
+        assert!(overflow_outcome.needs_redraw);
+
+        let (rgba_capped, second_outcome) =
+            render_to_rgba_outcome(&mut capped, &scene2, (260, 60), 1.0).unwrap();
+        assert!(!second_outcome.needs_redraw);
+        let rgba_large = render_to_rgba(&mut large, &scene2, (260, 60), 1.0).unwrap();
+        assert_eq!(rgba_capped, rgba_large);
     }
 }

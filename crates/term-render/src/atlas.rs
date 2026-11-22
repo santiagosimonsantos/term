@@ -24,7 +24,8 @@ pub(crate) struct AtlasEntry {
 pub(crate) enum InsertResult {
     Ok(AtlasEntry),
     Grew,
-    Skipped,
+    Full,
+    Oversized,
 }
 
 pub(crate) struct GlyphAtlas {
@@ -123,7 +124,7 @@ impl GlyphAtlas {
         }
 
         if bmp.width + 2 > self.max_size || bmp.height + 2 > self.max_size {
-            return InsertResult::Skipped;
+            return InsertResult::Oversized;
         }
 
         if let Some((x, y)) = self.alloc(bmp.width, bmp.height) {
@@ -142,7 +143,7 @@ impl GlyphAtlas {
         }
 
         self.needs_reset = true;
-        InsertResult::Skipped
+        InsertResult::Full
     }
 
     fn alloc(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
