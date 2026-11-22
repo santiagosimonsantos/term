@@ -20,11 +20,19 @@ pub enum Node {
         axis: Axis,
         children: Vec<(f32, Node)>,
     },
-    /// Tabs: only `active` gets an area.
+    /// Tabs: only `active` gets an area, below the optional header (the tab strip).
     Stack {
         active: usize,
         children: Vec<Node>,
+        header: Option<Header>,
     },
+}
+
+/// Band of `size` pixels on top of a `Stack` for the component that draws its tabs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Header {
+    pub slot: SlotId,
+    pub size: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,9 +154,20 @@ impl Layout {
 fn place(node: &Node, area: Rect, out: &mut Vec<(SlotId, Rect)>) {
     match node {
         Node::Slot(id) => out.push((*id, area)),
-        Node::Stack { active, children } => {
+        Node::Stack {
+            active,
+            children,
+            header,
+        } => {
+            let mut body = area;
+            if let Some(h) = header {
+                let s = h.size.min(area.h);
+                out.push((h.slot, Rect::new(area.x, area.y, area.w, s)));
+                body.y += s;
+                body.h -= s;
+            }
             if let Some(c) = children.get(*active) {
-                place(c, area, out);
+                place(c, body, out);
             }
         }
         Node::Split { axis, children } => {
@@ -238,8 +257,30 @@ mod tests {
         let l = Layout::new(Node::Stack {
             active: 1,
             children: vec![Node::Slot(SlotId(1)), Node::Slot(SlotId(2))],
+            header: None,
         });
         assert_eq!(l.compute(W), vec![(SlotId(2), W)]);
+    }
+
+    #[test]
+    fn each_split_side_gets_its_own_tab_header() {
+        let stack = |h, a| Node::Stack {
+            active: 0,
+            children: vec![Node::Slot(SlotId(a))],
+            header: Some(Header {
+                slot: SlotId(h),
+                size: 28.0,
+            }),
+        };
+        let l = Layout::new(Node::Split {
+            axis: Axis::Horizontal,
+            children: vec![(1.0, stack(10, 1)), (1.0, stack(20, 2))],
+        });
+        let v = l.compute(W);
+        assert_eq!(area(&v, 10), Rect::new(0.0, 0.0, 500.0, 28.0));
+        assert_eq!(area(&v, 1), Rect::new(0.0, 28.0, 500.0, 572.0));
+        assert_eq!(area(&v, 20), Rect::new(500.0, 0.0, 500.0, 28.0));
+        assert_eq!(area(&v, 2), Rect::new(500.0, 28.0, 500.0, 572.0));
     }
 
     #[test]

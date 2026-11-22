@@ -19,7 +19,7 @@ pub use event::{
     NamedKey,
 };
 pub use geom::{Point, Rect, Size};
-pub use layout::{Axis, Layout, Node, Overlay, OverlayArea, SlotId, Zone, ZoneSide};
+pub use layout::{Axis, Header, Layout, Node, Overlay, OverlayArea, SlotId, Zone, ZoneSide};
 pub use module::{Component, Ctx, Effect, Module, ModuleRegistry, Registry, Waker};
 pub use scene::{
     Border, Cell, CellAttrs, CellGrid, Image, ImageId, Prim, Scene, TextStyle, Weight,
