@@ -1201,6 +1201,7 @@ fn render_to_rgba_outcome(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, MutexGuard, OnceLock};
     use term_core::{Cell, CellGrid, Point, TextStyle, Weight};
 
     fn test_fonts() -> Fonts {
@@ -1208,7 +1209,15 @@ mod tests {
             .with_font_bytes(include_bytes!("../tests/fonts/LiberationMono-Regular.ttf").as_slice())
     }
 
-    fn require_gpu_unit() -> Option<(wgpu::Device, wgpu::Queue)> {
+    struct Gpu {
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+    }
+
+    static GPU: OnceLock<Option<Gpu>> = OnceLock::new();
+    static GPU_LOCK: Mutex<()> = Mutex::new(());
+
+    fn init_gpu() -> Option<Gpu> {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -1230,17 +1239,26 @@ mod tests {
             );
             return None;
         };
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
+        Some(Gpu { device, queue })
+    }
+
+    fn require_gpu_unit() -> Option<(MutexGuard<'static, ()>, &'static Gpu)> {
+        let guard = GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let gpu = GPU.get_or_init(init_gpu).as_ref()?;
+        Some((guard, gpu))
     }
 
     #[test]
     fn small_atlas_overflow_matches_large_atlas() {
-        let Some((device, queue)) = require_gpu_unit() else {
+        let Some((_guard, gpu)) = require_gpu_unit() else {
             return;
         };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-        let mut small = Renderer::with_atlas_sizes(&device, &queue, format, test_fonts(), 64, 4096);
-        let mut large = Renderer::new(&device, &queue, format, test_fonts());
+        let mut small = Renderer::with_atlas_sizes(device, queue, format, test_fonts(), 64, 4096);
+        let mut large = Renderer::new(device, queue, format, test_fonts());
         let cell = large.cell_size();
 
         let mut cells = Vec::new();
@@ -1292,11 +1310,12 @@ mod tests {
 
     #[test]
     fn oversized_glyph_is_skipped_without_panic() {
-        let Some((device, queue)) = require_gpu_unit() else {
+        let Some((_guard, gpu)) = require_gpu_unit() else {
             return;
         };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-        let mut tiny = Renderer::with_atlas_sizes(&device, &queue, format, test_fonts(), 16, 16);
+        let mut tiny = Renderer::with_atlas_sizes(device, queue, format, test_fonts(), 16, 16);
 
         let mut scene = Scene::default();
         scene.rect(Rect::new(0.0, 0.0, 100.0, 80.0), Color::rgb8(13, 13, 15));
@@ -1321,12 +1340,13 @@ mod tests {
 
     #[test]
     fn max_size_atlas_resets_and_requests_redraw() {
-        let Some((device, queue)) = require_gpu_unit() else {
+        let Some((_guard, gpu)) = require_gpu_unit() else {
             return;
         };
+        let (device, queue) = (&gpu.device, &gpu.queue);
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-        let mut capped = Renderer::with_atlas_sizes(&device, &queue, format, test_fonts(), 64, 64);
-        let mut large = Renderer::new(&device, &queue, format, test_fonts());
+        let mut capped = Renderer::with_atlas_sizes(device, queue, format, test_fonts(), 64, 64);
+        let mut large = Renderer::new(device, queue, format, test_fonts());
 
         let mut scene1 = Scene::default();
         scene1.rect(Rect::new(0.0, 0.0, 260.0, 60.0), Color::rgb8(13, 13, 15));

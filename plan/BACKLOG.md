@@ -17,15 +17,16 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 
 | Id | Qué | Dueño | Criterio observable | Estado |
 |---|---|---|---|---|
-| T-1 | `term-pty`: lanzar shell, leer/escribir, redimensionar (unix) | codex | test que lanza `sh -c 'echo hola'` y lee `hola`; resize cambia `stty size` | en curso (codex) |
-| T-2 | `term-vt`: bytes → rejilla sobre `alacritty_terminal` | codex | tests de reproducción: secuencias grabadas → rejilla esperada | abierto |
+| T-1 | `term-pty`: lanzar shell, leer/escribir, redimensionar (unix) | codex | test que lanza `sh -c 'echo hola'` y lee `hola`; resize cambia `stty size` | hecho (a53ed46) |
+| T-2 | `term-vt`: bytes → rejilla sobre `alacritty_terminal` | codex | tests de reproducción: secuencias grabadas → rejilla esperada | hecho (3d2f2b8) |
 | T-3 | `term-config`: config + temas con herencia, valores por defecto, recarga en caliente, errores sin caerse | agy | test de herencia y de tema incompleto; recarga < 100 ms medida | hecho (13f33be) |
 | T-4 | `term-render`: `Scene` → píxeles con `wgpu`, atlas de glifos (`cosmic-text`), rectángulos | agy | captura fuera de pantalla comparada con imagen de referencia | hecho (75bba65) |
 | T-5 | `term-platform`: ventana, teclado, IME, portapapeles, DPI, transparencia y desenfoque (macOS y Linux) | agy | evidencia de ventana en ambos SO, con `opacity` 1.0 y 0.85, texto nítido en ambas | en curso (agy) |
-| T-6 | `mod-shell`: panel de terminal (scroll, selección, copiar/pegar, cursor) | codex | `vim`, `htop` y `less` se ven bien (evidencia) | abierto |
-| T-7 | `term-ipc` + `termctl`: canal de control con los comandos del registro | codex | `termctl run theme.set papel` cambia el tema en marcha | abierto |
+| T-6 | `mod-shell`: panel de terminal (scroll, selección, copiar/pegar, cursor) | codex | `vim`, `htop` y `less` se ven bien (evidencia) | en curso (codex) |
+| T-7 | `term-ipc` + `termctl`: canal de control con los comandos del registro | agente (claude) | `termctl run theme.set papel` cambia el tema en marcha | en curso (agente) |
 | T-8 | `term-app`: composición, features por módulo, bucle con daño | claude | binario arranca con y sin `mod-shell` | abierto |
 | T-9 | `tools/bench`: presupuestos de §9 | codex | informe con las 6 medidas en Linux y macOS | abierto |
+| R-1 | Tests de `term-render` sin GPU: un dispositivo compartido y serializado | agente (claude) | `cargo test -p term-render` 5 veces en el sandbox de codex sin `SIGSEGV` | hecho (fd6f390) |
 
 ## Ola 2: disposición y barras
 
