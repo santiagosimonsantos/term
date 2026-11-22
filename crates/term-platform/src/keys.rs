@@ -333,4 +333,92 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn translates_full_named_key_table_and_mouse_buttons() {
+        let pairs = [
+            (WinitNamedKey::Enter, NamedKey::Enter),
+            (WinitNamedKey::Tab, NamedKey::Tab),
+            (WinitNamedKey::Backspace, NamedKey::Backspace),
+            (WinitNamedKey::Escape, NamedKey::Escape),
+            (WinitNamedKey::Space, NamedKey::Space),
+            (WinitNamedKey::ArrowUp, NamedKey::Up),
+            (WinitNamedKey::ArrowDown, NamedKey::Down),
+            (WinitNamedKey::ArrowLeft, NamedKey::Left),
+            (WinitNamedKey::ArrowRight, NamedKey::Right),
+            (WinitNamedKey::Home, NamedKey::Home),
+            (WinitNamedKey::End, NamedKey::End),
+            (WinitNamedKey::PageUp, NamedKey::PageUp),
+            (WinitNamedKey::PageDown, NamedKey::PageDown),
+            (WinitNamedKey::Insert, NamedKey::Insert),
+            (WinitNamedKey::Delete, NamedKey::Delete),
+            (WinitNamedKey::F1, NamedKey::F(1)),
+            (WinitNamedKey::F12, NamedKey::F(12)),
+            (WinitNamedKey::F24, NamedKey::F(24)),
+        ];
+        for (wk, expected) in pairs {
+            let evs = translate_key(
+                &WinitKey::Named(wk),
+                ModifiersState::empty(),
+                true,
+                false,
+                None,
+            );
+            assert_eq!(
+                evs,
+                vec![Event::Key(KeyEvent {
+                    key: Key::Named(expected),
+                    mods: Mods::NONE,
+                    pressed: true,
+                    repeat: false,
+                })]
+            );
+        }
+
+        let pos = Point::new(10.0, 20.0);
+        for (wb, eb) in [
+            (WinitMouseButton::Left, MouseButton::Left),
+            (WinitMouseButton::Right, MouseButton::Right),
+            (WinitMouseButton::Middle, MouseButton::Middle),
+        ] {
+            assert_eq!(
+                translate_mouse_input(pos, ElementState::Pressed, wb, ModifiersState::ALT),
+                Some(Event::Mouse(MouseEvent {
+                    pos,
+                    kind: MouseKind::Down(eb),
+                    mods: Mods::ALT,
+                }))
+            );
+            assert_eq!(
+                translate_mouse_input(pos, ElementState::Released, wb, ModifiersState::empty()),
+                Some(Event::Mouse(MouseEvent {
+                    pos,
+                    kind: MouseKind::Up(eb),
+                    mods: Mods::NONE,
+                }))
+            );
+        }
+        assert_eq!(
+            translate_mouse_input(
+                pos,
+                ElementState::Pressed,
+                WinitMouseButton::Back,
+                ModifiersState::empty()
+            ),
+            None
+        );
+        assert_eq!(
+            translate_wheel(
+                pos,
+                MouseScrollDelta::LineDelta(0.0, 3.0),
+                2.0,
+                ModifiersState::empty()
+            ),
+            Event::Mouse(MouseEvent {
+                pos,
+                kind: MouseKind::Wheel { dx: 0.0, dy: 3.0 },
+                mods: Mods::NONE,
+            })
+        );
+    }
 }

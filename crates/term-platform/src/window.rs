@@ -98,11 +98,11 @@ fn apply_platform_decorations(
 }
 
 pub struct GpuSurface {
-    pub window: Arc<Window>,
     pub surface: wgpu::Surface<'static>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub config: wgpu::SurfaceConfiguration,
+    pub window: Arc<Window>,
 }
 
 impl GpuSurface {
@@ -161,11 +161,11 @@ impl GpuSurface {
         surface.configure(&device, &config);
 
         Ok(Self {
-            window,
             surface,
             device,
             queue,
             config,
+            window,
         })
     }
 
