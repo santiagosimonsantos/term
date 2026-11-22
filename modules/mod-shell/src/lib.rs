@@ -38,7 +38,10 @@ struct ShellPalette {
 struct Shell {
     pty: Option<Pty>,
     reader: Option<JoinHandle<()>>,
+    spawn: Option<SpawnOptions>,
+    pending_input: Vec<u8>,
     vt: Arc<Mutex<Vt>>,
+    waker: term_core::Waker,
     view: Arc<Mutex<ViewState>>,
     active: Arc<Mutex<Option<Weak<Mutex<ViewState>>>>>,
     selection_start: Option<(usize, usize)>,
@@ -96,8 +99,11 @@ impl Module for ShellModule {
         if kind != "shell" {
             return None;
         }
-        make_shell(config, self.active.clone(), cx.waker())
-            .map(|shell| Box::new(shell) as Box<dyn Component>)
+        Some(Box::new(make_shell(
+            config,
+            self.active.clone(),
+            cx.waker(),
+        )))
     }
 
     fn command(&mut self, cmd: &Command, cx: &mut Ctx) -> Result<(), String> {
@@ -197,11 +203,12 @@ impl Component for Shell {
         }
         let cols = terminal_dimension(area.w, self.cell_size.w, 2);
         let rows = terminal_dimension(area.h, self.cell_size.h, 1);
-        let Ok(mut vt) = self.vt.lock() else {
-            return;
-        };
         if (cols, rows) != (self.cols, self.rows) {
+            let Ok(mut vt) = self.vt.lock() else {
+                return;
+            };
             vt.resize(cols, rows);
+            drop(vt);
             let px_w = pixel_dimension(area.w);
             let px_h = pixel_dimension(area.h);
             if let Some(pty) = &self.pty {
@@ -215,6 +222,17 @@ impl Component for Shell {
                 view.selection = None;
             }
         }
+        if self.pty.is_none() && self.spawn.is_some() {
+            let result = self.launch(cols, rows, pixel_dimension(area.w), pixel_dimension(area.h));
+            if let Err(error) = result
+                && let Ok(mut vt) = self.vt.lock()
+            {
+                vt.feed(format!("PTY: {error}\r\n").as_bytes());
+            }
+        }
+        let Ok(mut vt) = self.vt.lock() else {
+            return;
+        };
         let palette = palette(theme);
         let mut grid = vt.grid(&palette.vt);
         grid.origin = Point::new(area.x, area.y);
@@ -252,6 +270,24 @@ impl Drop for Shell {
 }
 
 impl Shell {
+    fn launch(&mut self, cols: u16, rows: u16, px_w: u16, px_h: u16) -> Result<(), String> {
+        let Some(mut options) = self.spawn.take() else {
+            return Ok(());
+        };
+        options.cols = cols;
+        options.rows = rows;
+        options.px_w = px_w;
+        options.px_h = px_h;
+        let pty = Pty::spawn(&options).map_err(|error| error.to_string())?;
+        let reader = pty.reader().map_err(|error| error.to_string())?;
+        for bytes in std::mem::take(&mut self.pending_input).chunks(4096) {
+            pty.write(bytes).map_err(|error| error.to_string())?;
+        }
+        self.reader = Some(start_reader(reader, self.vt.clone(), self.waker.clone()));
+        self.pty = Some(pty);
+        Ok(())
+    }
+
     fn key(&mut self, key: KeyEvent) -> Handled {
         self.ignore_next_text = false;
         if !key.pressed {
@@ -316,6 +352,8 @@ impl Shell {
     fn write(&mut self, bytes: &[u8]) {
         if let Some(pty) = &self.pty {
             let _ = pty.write(bytes);
+        } else if self.spawn.is_some() {
+            self.pending_input.extend_from_slice(bytes);
         }
         self.damaged = true;
     }
@@ -518,19 +556,40 @@ fn make_shell(
     config: &serde_json::Value,
     active: Arc<Mutex<Option<Weak<Mutex<ViewState>>>>>,
     waker: term_core::Waker,
-) -> Option<Shell> {
-    let pty = Pty::spawn(&spawn_options(config)).ok()?;
-    let reader = pty.reader().ok()?;
+) -> Shell {
     let vt = Arc::new(Mutex::new(Vt::new(80, 24, 10_000)));
-    let reader_vt = vt.clone();
-    let thread = thread::spawn(move || {
-        let mut reader = reader;
+    Shell {
+        pty: None,
+        reader: None,
+        spawn: Some(spawn_options(config)),
+        pending_input: Vec::new(),
+        vt,
+        waker,
+        view: Arc::new(Mutex::new(ViewState::default())),
+        active,
+        selection_start: None,
+        selection_end: None,
+        ignore_next_text: false,
+        scroll_remainder: 0.0,
+        cell_size: configured_cell_size(config),
+        cols: 80,
+        rows: 24,
+        damaged: true,
+    }
+}
+
+fn start_reader(
+    mut reader: std::fs::File,
+    vt: Arc<Mutex<Vt>>,
+    waker: term_core::Waker,
+) -> JoinHandle<()> {
+    thread::spawn(move || {
         let mut bytes = [0u8; 4096];
         loop {
             match reader.read(&mut bytes) {
                 Ok(0) => break,
                 Ok(len) => {
-                    let replies = if let Ok(mut terminal) = reader_vt.lock() {
+                    let replies = if let Ok(mut terminal) = vt.lock() {
                         terminal.feed(&bytes[..len]);
                         terminal.take_replies()
                     } else {
@@ -545,21 +604,6 @@ fn make_shell(
                 Err(_) => break,
             }
         }
-    });
-    Some(Shell {
-        pty: Some(pty),
-        reader: Some(thread),
-        vt,
-        view: Arc::new(Mutex::new(ViewState::default())),
-        active,
-        selection_start: None,
-        selection_end: None,
-        ignore_next_text: false,
-        scroll_remainder: 0.0,
-        cell_size: configured_cell_size(config),
-        cols: 80,
-        rows: 24,
-        damaged: true,
     })
 }
 
@@ -695,7 +739,6 @@ mod tests {
             Arc::new(Mutex::new(None)),
             Waker::new(|| {}),
         )
-        .unwrap()
     }
 
     fn area() -> Rect {
@@ -729,6 +772,17 @@ mod tests {
             .map(|row| row.iter().map(|cell| cell.ch).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    fn wait_vt_text(shell: &Shell, needle: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !vt_text(shell).contains(needle) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {needle:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn scene(shell: &mut Shell, theme: &Theme) -> Scene {
@@ -1019,7 +1073,7 @@ mod tests {
             options("stty -echo; trap 'stty size' WINCH; stty size; printf READY; sleep 2");
         config["cell_width"] = serde_json::json!(8.0);
         config["cell_height"] = serde_json::json!(12.0);
-        let mut shell = make_shell(&config, Arc::new(Mutex::new(None)), Waker::new(|| {})).unwrap();
+        let mut shell = make_shell(&config, Arc::new(Mutex::new(None)), Waker::new(|| {}));
         wait_scene(&mut shell, &theme, "READY");
         let mut scene = Scene::default();
         shell.draw(Rect::new(0.0, 0.0, 160.0, 48.0), &mut scene, &theme);
@@ -1027,14 +1081,34 @@ mod tests {
             panic!("expected grid scene");
         };
         assert_eq!((grid.cols, grid.rows), (20, 4));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !vt_text(&shell).contains("4 20") {
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for resized PTY"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_vt_text(&shell, "4 20");
+    }
+
+    #[test]
+    fn first_pty_size_matches_the_first_draw_area() {
+        let mut config = options("stty -echo; stty size; sleep 1");
+        config["cell_width"] = serde_json::json!(8.0);
+        config["cell_height"] = serde_json::json!(12.0);
+        let mut shell = make_shell(&config, Arc::new(Mutex::new(None)), Waker::new(|| {}));
+        assert!(shell.pty.is_none());
+        let theme = Theme::default();
+        let mut scene = Scene::default();
+        shell.draw(Rect::new(0.0, 0.0, 160.0, 48.0), &mut scene, &theme);
+        assert_eq!((shell.cols, shell.rows), (20, 4));
+        assert!(shell.pty.is_some());
+        wait_vt_text(&shell, "4 20");
+    }
+
+    #[test]
+    fn input_before_first_draw_is_queued_and_written_after_launch() {
+        let theme = Theme::default();
+        let mut shell = shell("stty raw -echo; printf READY; cat -v");
+        assert!(shell.pty.is_none());
+        let mut cx = Ctx::new(None, true, Waker::new(|| {}));
+        shell.on_event(&Event::Text("queued".into()), &mut cx);
+        assert_eq!(shell.pending_input, b"queued");
+        wait_scene(&mut shell, &theme, "queued");
+        assert!(shell.pending_input.is_empty());
     }
 
     #[test]
