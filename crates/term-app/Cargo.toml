@@ -16,3 +16,8 @@ term-ipc = { path = "../term-ipc" }
 term-platform = { path = "../term-platform" }
 term-render = { path = "../term-render" }
 wgpu = "25"
+mod-shell = { path = "../../modules/mod-shell", optional = true }
+
+[features]
+default = ["mod-shell"]
+mod-shell = ["dep:mod-shell"]

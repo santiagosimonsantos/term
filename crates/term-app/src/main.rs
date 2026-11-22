@@ -14,7 +14,10 @@ use term_platform::{Clipboard, Decorations, PlatformApp, WindowContext, WindowOp
 use term_render::{Fonts, Renderer};
 
 fn modules() -> Vec<Box<dyn Module>> {
-    Vec::new()
+    vec![
+        #[cfg(feature = "mod-shell")]
+        Box::new(mod_shell::ShellModule::default()),
+    ]
 }
 
 struct Gui {
@@ -172,6 +175,7 @@ fn main() -> ExitCode {
         Ok(_) => {}
         Err(e) => log(&format!("control socket: {e}")),
     }
+    app.set_cell(term_render::cell_size(&fonts(&app.config().font)));
     app.start();
 
     let config_dirty = Arc::new(AtomicBool::new(false));

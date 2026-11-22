@@ -51,6 +51,7 @@ pub struct App {
     keys: Vec<(KeyChord, Command)>,
     waker: Waker,
     size: Size,
+    cell: Option<Size>,
     dirty_all: bool,
     damaged: HashSet<SlotId>,
     swallow_text: bool,
@@ -93,6 +94,7 @@ impl App {
             loaded,
             waker,
             size: Size::new(0.0, 0.0),
+            cell: None,
             dirty_all: true,
             damaged: HashSet::new(),
             swallow_text: false,
@@ -108,6 +110,11 @@ impl App {
         self.layout = self.build_layout(&self.loaded.config.layout.clone(), &mut Vec::new());
         self.focus = first_slot(&self.layout.center);
         self.dirty_all = true;
+    }
+
+    /// Font cell size handed to new components as `cell_width`/`cell_height` in their config.
+    pub fn set_cell(&mut self, cell: Size) {
+        self.cell = Some(cell);
     }
 
     pub fn config(&self) -> &Config {
@@ -230,9 +237,17 @@ impl App {
         };
         self.next_slot += 1;
         let slot = SlotId(self.next_slot);
-        let config = self.loaded.config.module(self.modules[module].name());
+        let mut config = self
+            .loaded
+            .config
+            .module(self.modules[module].name())
+            .clone();
+        if let (Some(cell), Some(obj)) = (self.cell, as_object(&mut config)) {
+            obj.insert("cell_width".into(), cell.w.into());
+            obj.insert("cell_height".into(), cell.h.into());
+        }
         let mut cx = Ctx::new(Some(slot), false, self.waker.clone());
-        let comp = self.modules[module].create(kind, config, &mut cx)?;
+        let comp = self.modules[module].create(kind, &config, &mut cx)?;
         self.instances.insert(
             slot,
             Instance {
@@ -535,6 +550,13 @@ impl App {
         self.damaged.clear();
         out
     }
+}
+
+fn as_object(v: &mut serde_json::Value) -> Option<&mut serde_json::Map<String, serde_json::Value>> {
+    if v.is_null() {
+        *v = serde_json::Value::Object(serde_json::Map::new());
+    }
+    v.as_object_mut()
 }
 
 fn empty() -> Node {

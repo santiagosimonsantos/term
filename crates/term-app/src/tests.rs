@@ -37,9 +37,15 @@ impl Module for ProbeModule {
     fn create(
         &mut self,
         kind: &str,
-        _: &serde_json::Value,
+        config: &serde_json::Value,
         _: &mut Ctx,
     ) -> Option<Box<dyn Component>> {
+        if let Some(w) = config.get("cell_width") {
+            self.0
+                .borrow_mut()
+                .log
+                .push(format!("create {kind} {w}x{}", config["cell_height"]));
+        }
         let kind = match kind {
             "probe" => "probe",
             "panel" => "panel",
@@ -394,4 +400,19 @@ fn serve_answers_a_bounded_batch_and_wakes_for_the_rest() {
     app.serve(&rx);
     assert_eq!(rrx.try_iter().count(), 8);
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn components_get_the_font_cell_size_in_their_config() {
+    let shared = Shared::default();
+    let mut app = App::new(
+        vec![Box::new(ProbeModule(shared.clone()))],
+        Loaded::default(),
+        PathBuf::from("/nonexistent"),
+        Waker::new(|| {}),
+    );
+    app.set_cell(Size::new(9.0, 18.0));
+    app.run(Command::parse("layout.overlay panel").unwrap())
+        .unwrap();
+    assert_eq!(log(&shared)[0], "create panel 9.0x18.0");
 }
