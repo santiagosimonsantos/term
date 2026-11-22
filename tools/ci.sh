@@ -72,6 +72,22 @@ t=$(date +%s)
 if cargo test --workspace -j$J -q > $O/test.log 2>&1; then step test ok $(( $(date +%s) - t )) "$(grep -E '^test result' $O/test.log | awk '{p+=$4} END {print p+0 " pasan"}')"
 else step test FALLA $(( $(date +%s) - t )) ""; grep -E '^(---- |test .* FAILED|error)' $O/test.log | head -20; fi
 
+t=$(date +%s)
+if tools/deps-check > $O/deps-check.log 2>&1; then step deps ok $(( $(date +%s) - t )) ""
+else step deps FALLA $(( $(date +%s) - t )) "reglas de dependencias"; cat $O/deps-check.log; fi
+
+t=$(date +%s)
+if python3 tools/guards/colors.py > $O/colors.log 2>&1; then step colors ok $(( $(date +%s) - t )) ""
+else step colors FALLA $(( $(date +%s) - t )) "colores literales"; cat $O/colors.log; fi
+
+t=$(date +%s)
+if python3 tools/guards/platform.py > $O/platform.log 2>&1; then step platform ok $(( $(date +%s) - t )) ""
+else step platform FALLA $(( $(date +%s) - t )) "código de SO"; cat $O/platform.log; fi
+
+t=$(date +%s)
+if sh tools/guards/tests/run.sh > $O/guards-test.log 2>&1; then step guards-test ok $(( $(date +%s) - t )) ""
+else step guards-test FALLA $(( $(date +%s) - t )) "casos de guardas"; cat $O/guards-test.log; fi
+
 printf '\n%s' "$summary"
 echo "ci: $(if [ $fail = 0 ]; then echo ok; else echo "FAIL$failed"; fi) en $(( $(date +%s) - T0 )) s ($(git rev-parse --short HEAD 2>/dev/null)$(git diff --quiet HEAD 2>/dev/null || echo ' + sin commitear'))"
 exit $fail
