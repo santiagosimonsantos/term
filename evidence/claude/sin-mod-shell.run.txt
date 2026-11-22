@@ -1,6 +1,6 @@
-pid 410596
-frames tras arranque: 3
-frames tras 10 s en reposo: 3
+pid 430258
+frames tras arranque: 2
+frames tras 10 s en reposo: 2
 layout.overlay	open a component full screen, esc closes it: layout.overlay <component>
 layout.toggle	show or hide a zone: layout.toggle <zone>
 theme.set	switch theme: theme.set <name>
@@ -11,6 +11,6 @@ termctl: theme 'nope' not found
 theme.set nope -> 1
 termctl: no zone "sidebar"
 layout.toggle sidebar -> 1
-frames tras comandos: 5
+frames tras comandos: 4
 salida 143
-term-410596.sock
+term-430258.sock
