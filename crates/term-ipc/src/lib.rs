@@ -133,7 +133,7 @@ fn serve(
             .read_until(b'\n', &mut buf);
         match n {
             Ok(0) | Err(_) => return,
-            Ok(_) if buf.last() != Some(&b'\n') && buf.len() > limits.max_line => {
+            Ok(_) if buf.len() > limits.max_line => {
                 let _ = writeln!(out, "{}", fail(None, "line too long"));
                 return;
             }
@@ -452,6 +452,83 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         assert!(Server::start(&dir, specs(), tx, Waker::new(|| {})).is_err());
         assert!(path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn line_limit_is_exact() {
+        let dir = tmp("edge");
+        let limits = Limits {
+            max_line: 64,
+            ..LIMITS
+        };
+        let (server, _rx) = start_limited(&dir, limits);
+        let ask = |content: usize| {
+            let mut raw = sys::connect(server.socket_path()).unwrap();
+            let mut msg = vec![b' '; content];
+            msg.push(b'\n');
+            raw.write_all(&msg).unwrap();
+            raw.write_all(b"{\"cmd\":\"commands.list\"}\n").unwrap();
+            let mut line = String::new();
+            BufReader::new(&raw).read_line(&mut line).unwrap();
+            line
+        };
+        assert!(ask(63).contains("\"ok\":true"));
+        assert!(ask(64).contains("line too long"));
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn live_socket_blocks_and_dead_one_is_replaced() {
+        let dir = tmp("dead");
+        let (server, _rx, _w) = start(&dir);
+        let path = server.socket_path().to_owned();
+        let err = sys::listen(&path).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::AddrInUse);
+        drop(server);
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        assert!(path.exists());
+        let (server, _rx, _w) = start(&dir);
+        assert!(Client::connect(server.socket_path()).is_ok());
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn state_dir_is_created_private_and_symlink_refused() {
+        let base = tmp("dirs");
+        let dir = base.join("a/b");
+        let (tx, _rx) = mpsc::channel();
+        let server = Server::start(&dir, specs(), tx, Waker::new(|| {})).unwrap();
+        assert_eq!(sys::mode(&dir).unwrap(), 0o700);
+        drop(server);
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        let (tx, _rx) = mpsc::channel();
+        assert!(Server::start(&link, specs(), tx, Waker::new(|| {})).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolve_ignores_dead_and_garbage_sockets() {
+        if std::env::var_os(SOCKET_ENV).is_some() {
+            return;
+        }
+        let dir = tmp("garbage");
+        sys::prepare_dir(&dir).unwrap();
+        drop(std::os::unix::net::UnixListener::bind(dir.join("term-1.sock")).unwrap());
+        let junk = std::os::unix::net::UnixListener::bind(dir.join("term-2.sock")).unwrap();
+        let t = thread::spawn(move || {
+            if let Ok((mut s, _)) = junk.accept() {
+                let _ = s.write_all(b"garbage\n");
+            }
+        });
+        assert!(resolve_socket(None, &dir).is_err());
+        t.join().unwrap();
+        let (server, _rx, _w) = start(&dir);
+        assert_eq!(resolve_socket(None, &dir).unwrap(), server.socket_path());
+        drop(server);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
