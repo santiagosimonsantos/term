@@ -164,6 +164,21 @@ fn device_status_report_is_queued_for_the_pty() {
 }
 
 #[test]
+fn application_cursor_and_bracketed_paste_modes_are_exposed() {
+    let mut vt = Vt::new(5, 2, 0);
+    vt.feed(b"\x1b[?1h\x1b[?2004h");
+    assert_eq!(
+        vt.modes(),
+        term_vt::Modes {
+            application_cursor: true,
+            bracketed_paste: true,
+        }
+    );
+    vt.feed(b"\x1b[?1l\x1b[?2004l");
+    assert_eq!(vt.modes(), term_vt::Modes::default());
+}
+
+#[test]
 fn title_cursor_scroll_and_damage_are_exposed() {
     let mut vt = Vt::new(4, 2, 4);
     assert!(vt.damaged());
