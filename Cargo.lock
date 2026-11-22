@@ -2275,6 +2275,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "term-app"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "term-config",
+ "term-core",
+ "term-ipc",
+ "term-platform",
+ "term-render",
+ "wgpu",
+]
+
+[[package]]
 name = "term-config"
 version = "0.0.0"
 dependencies = [
