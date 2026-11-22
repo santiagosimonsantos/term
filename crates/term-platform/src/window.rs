@@ -181,15 +181,14 @@ impl GpuSurface {
         self.window.scale_factor() as f32
     }
 
-    pub fn resize(&mut self, size: PhysicalSize<u32>) {
-        if size.width == 0 || size.height == 0 {
-            return;
+    pub fn resize(&mut self, size: PhysicalSize<u32>) -> bool {
+        if !size_changed(self.size_px(), size) {
+            return false;
         }
-        if self.config.width != size.width || self.config.height != size.height {
-            self.config.width = size.width;
-            self.config.height = size.height;
-            self.surface.configure(&self.device, &self.config);
-        }
+        self.config.width = size.width;
+        self.config.height = size.height;
+        self.surface.configure(&self.device, &self.config);
+        true
     }
 
     pub fn render_frame(
@@ -266,6 +265,7 @@ pub fn run<A: PlatformApp>(opts: WindowOptions, app: A) -> Result<(), String> {
         app,
         waker,
         gpu: None,
+        scale: 1.0,
         mods: ModifiersState::empty(),
         cursor: Point::new(0.0, 0.0),
         error: None,
@@ -284,6 +284,7 @@ struct Runner<A> {
     app: A,
     waker: Waker,
     gpu: Option<GpuSurface>,
+    scale: f64,
     mods: ModifiersState,
     cursor: Point,
     error: Option<String>,
@@ -317,6 +318,7 @@ impl<A: PlatformApp> ApplicationHandler<PlatformWake> for Runner<A> {
         };
         self.app.init(&mut ctx);
         let exit = ctx.should_exit;
+        self.scale = gpu.window.scale_factor();
         gpu.window.request_redraw();
         self.gpu = Some(gpu);
         if exit {
@@ -359,12 +361,15 @@ impl<A: PlatformApp> ApplicationHandler<PlatformWake> for Runner<A> {
                 ctx.should_exit = true;
             }
             WindowEvent::Resized(size) => {
-                ctx.gpu.resize(size);
-                ctx.gpu.window.request_redraw();
+                if ctx.gpu.resize(size) {
+                    ctx.gpu.window.request_redraw();
+                }
             }
-            WindowEvent::ScaleFactorChanged { .. } => {
-                ctx.gpu.resize(ctx.gpu.window.inner_size());
-                ctx.gpu.window.request_redraw();
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                let inner = ctx.gpu.window.inner_size();
+                if evaluate_scale_change(&mut self.scale, scale_factor, ctx.gpu.resize(inner)) {
+                    ctx.gpu.window.request_redraw();
+                }
             }
             WindowEvent::ModifiersChanged(m) => {
                 self.mods = m.state();
@@ -433,5 +438,50 @@ impl<A: PlatformApp> ApplicationHandler<PlatformWake> for Runner<A> {
         if ctx.should_exit {
             event_loop.exit();
         }
+    }
+}
+
+fn size_changed(current: (u32, u32), next: PhysicalSize<u32>) -> bool {
+    next.width > 0 && next.height > 0 && current != (next.width, next.height)
+}
+
+fn evaluate_scale_change(current_scale: &mut f64, next_scale: f64, resized: bool) -> bool {
+    let scaled = next_scale.is_finite()
+        && next_scale > 0.0
+        && (*current_scale - next_scale).abs() > f64::EPSILON;
+    if scaled {
+        *current_scale = next_scale;
+    }
+    resized || scaled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resize_redraws_only_on_non_zero_size_change() {
+        assert!(!size_changed((960, 600), PhysicalSize::new(960, 600)));
+        assert!(!size_changed((960, 600), PhysicalSize::new(0, 600)));
+        assert!(!size_changed((960, 600), PhysicalSize::new(960, 0)));
+        assert!(size_changed((960, 600), PhysicalSize::new(961, 600)));
+        assert!(size_changed((960, 600), PhysicalSize::new(960, 601)));
+    }
+
+    #[test]
+    fn scale_change_redraws_only_when_scale_or_size_changes() {
+        let mut scale = 1.0;
+        assert!(!evaluate_scale_change(&mut scale, 1.0, false));
+        assert_eq!(scale, 1.0);
+
+        assert!(evaluate_scale_change(&mut scale, 1.0, true));
+        assert_eq!(scale, 1.0);
+
+        assert!(evaluate_scale_change(&mut scale, 2.0, false));
+        assert_eq!(scale, 2.0);
+
+        assert!(!evaluate_scale_change(&mut scale, 2.0, false));
+        assert!(!evaluate_scale_change(&mut scale, 0.0, false));
+        assert!(!evaluate_scale_change(&mut scale, f64::NAN, false));
     }
 }
