@@ -1,0 +1,34 @@
+# Traspaso
+
+## Qué es
+Una terminal propia en Rust, ligera y rápida, para macOS y Linux (Windows en el futuro), modular por
+crates y totalmente configurable, pensada para trabajar con muchos agentes de IA a la vez.
+Arquitectura completa y aprobada: `plan/ARQUITECTURA.md`. Qué se construye: `plan/BACKLOG.md`.
+
+## Equipo
+- `claude` (orquestador, sesión de Claude Code en `~/dev/terminal`): skill `/orquestador`.
+- `codex` y `agy`: agentes externos que se manejan por `./bus` (ver `AGENTS.md`). Hacen el papel de
+  `agente` de la skill. La revisión es cruzada (codex revisa a agy y al revés) más el `verificador`.
+
+## Stack
+Rust (workspace `crates/` + `modules/`), `winit`, `wgpu`, `alacritty_terminal`, `cosmic-text`,
+`serde`/`toml`/`notify`. POSIX sh para hooks y herramientas. CI: `tools/ci.sh` (fmt, clippy con
+trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
+
+## Decisiones del usuario
+
+| Decisión | Valor |
+|---|---|
+| Producto | terminal propia (no capa sobre tmux/Ghostty) (2026-11-22) |
+| Plataformas | macOS + Linux; Windows futuro sin cerrarle la puerta (2026-11-22) |
+| Arquitectura | `plan/ARQUITECTURA.md` aprobada (2026-11-22) |
+| Nombre | pendiente; provisional `term` |
+| Verificación macOS | el usuario tiene Mac; cada ola se prueba en macOS y Linux antes de cerrarse |
+| Scripting | Lua opcional (`mod-script`) si no empeora los presupuestos |
+| Remoto Git | ninguno: ramas locales, el orquestador integra con `git merge --ff-only` en `main` |
+| Tope de uso | sin tope para codex y agy; claude mantiene la guardia de 5 h de la skill |
+| Forma de trabajo | plan escrito y aprobado antes de código; contratos de `term-core` revisados por el usuario |
+
+## Estado
+- 2026-11-22: bus `./bus` operativo y probado (claude↔codex↔agy). Plan aprobado. Proceso del zip
+  copiado en `.claude/`, `plan/`, `tools/` y adaptado en documentos; falta lo de código (B-1). Ola 0 sin empezar.

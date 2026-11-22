@@ -1,0 +1,66 @@
+# Backlog
+
+Estado: `abierto` · `en curso (<agente>)` · `hecho (sha)`. Avance = filas `hecho` / total (contar con `grep -c`).
+Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
+
+## Ola 0: base
+
+| Id | Qué | Dueño | Criterio observable | Estado |
+|---|---|---|---|---|
+| B-0 | Decisiones del usuario | claude | `HANDOFF.md` §Decisiones rellena | hecho (falta solo el nombre) |
+| B-1 | Proceso adaptado en código: `./bus ask` con worktree como directorio de trabajo (`--cwd`) y escritura de codex en `.agentbus/` del repo principal; arreglo de `ci.sh` (§13) | claude | `./bus ask codex --cwd ~/dev/terminal-wt/codex ...` crea un fichero en el worktree y contesta por el bus | abierto |
+| B-2 | Workspace y contratos de `term-core` (§4, §5): `Module`, `Component`, `Scene` (con texto libre, esquinas redondeadas, imágenes, recorte), `Layout` (con capa superpuesta), ratón, `Registry`, comandos, eventos, tokens de tema | claude | `cargo doc -p term-core` y el usuario aprueba los contratos | abierto |
+| B-3 | Guardas de CI: `tools/deps-check` (§4), colores literales fuera de temas (§2.4), código de SO fuera de sus crates (§3) | codex | cada guarda falla con un caso de prueba que la viola y pasa en `main` | abierto |
+| B-4 | CI en verde en Linux y macOS | claude + usuario | `tools/ci.sh` da `ci: ok` en ambos | abierto |
+
+## Ola 1: terminal mínima usable
+
+| Id | Qué | Dueño | Criterio observable | Estado |
+|---|---|---|---|---|
+| T-1 | `term-pty`: lanzar shell, leer/escribir, redimensionar (unix) | codex | test que lanza `sh -c 'echo hola'` y lee `hola`; resize cambia `stty size` | abierto |
+| T-2 | `term-vt`: bytes → rejilla sobre `alacritty_terminal` | codex | tests de reproducción: secuencias grabadas → rejilla esperada | abierto |
+| T-3 | `term-config`: config + temas con herencia, valores por defecto, recarga en caliente, errores sin caerse | agy | test de herencia y de tema incompleto; recarga < 100 ms medida | abierto |
+| T-4 | `term-render`: `Scene` → píxeles con `wgpu`, atlas de glifos (`cosmic-text`), rectángulos | agy | captura fuera de pantalla comparada con imagen de referencia | abierto |
+| T-5 | `term-platform`: ventana, teclado, IME, portapapeles, DPI, transparencia y desenfoque (macOS y Linux) | agy | evidencia de ventana en ambos SO, con `opacity` 1.0 y 0.85, texto nítido en ambas | abierto |
+| T-6 | `mod-shell`: panel de terminal (scroll, selección, copiar/pegar, cursor) | codex | `vim`, `htop` y `less` se ven bien (evidencia) | abierto |
+| T-7 | `term-ipc` + `termctl`: canal de control con los comandos del registro | codex | `termctl run theme.set papel` cambia el tema en marcha | abierto |
+| T-8 | `term-app`: composición, features por módulo, bucle con daño | claude | binario arranca con y sin `mod-shell` | abierto |
+| T-9 | `tools/bench`: presupuestos de §9 | codex | informe con las 6 medidas en Linux y macOS | abierto |
+
+## Ola 2: disposición y barras
+
+| Id | Qué | Dueño | Criterio observable | Estado |
+|---|---|---|---|---|
+| L-1 | `mod-tabs` y divisiones de panel | agy | crear/cerrar/mover pestañas y divisiones con teclas | abierto |
+| L-2 | `mod-statusbar` | agy | barra con tokens propios en el tema | abierto |
+| L-3 | `mod-sidebar` (lista de paneles) | agy | `layout.toggle sidebar` por tecla y por `termctl` | abierto |
+| L-4 | Atajos configurables y `layout.*` | codex | atajo nuevo en `config.toml` funciona sin reiniciar | abierto |
+| L-5 | `term-widgets`: tarjeta, número grande, sparkline, barras, mapa de calor, tabla, botón/pestaña | agy | galería de widgets en un panel de prueba (evidencia) con colores solo del tema | abierto |
+
+## Ola 3: agentes
+
+| Id | Qué | Criterio observable | Estado |
+|---|---|---|---|
+| F-1 | Uso por cuenta siempre visible | % 5 h y 7 d de cada `CLAUDE_CONFIG_DIR` con `usage-last.json`; color al umbral; aviso al tope | abierto |
+| F-2 | Estado por panel desde hooks | un script de hooks escribe `<estado>/<pane>.json` (`~/.local/state/term/` o `~/Library/Application Support/term/`): cuenta, modelo, esfuerzo, % contexto, cwd/rama, estado; la barra lateral lo pinta | abierto |
+| F-3 | Saltar al panel que te necesita | cola de paneles esperando; una tecla va al siguiente | abierto |
+| F-4 | Respuestas rápidas | tecla/menú manda «sigue», «dale», «para»… a un panel o a todos los que esperan | abierto |
+| F-5 | Lanzador único | `nuevo <cuenta> <repo> <rama>`: worktree + panel con nombre + agente con su config; color por cuenta | abierto |
+| F-6 | Buzón en la barra | no leídos por destinatario (`orq-msg`, `./bus`); panel para leer | abierto |
+| F-7 | Registro de enjambre derivado | tabla agente / rutas / worktree desde paneles vivos; borrador para `ENJAMBRE.md` | abierto |
+| F-8 | Recolector de worktrees | estado (mezclado, prunable, sin agente, sucio); borrado en lote solo con confirmación | abierto |
+| F-9 | Aviso de colisión | dos paneles editan la misma ruta → aviso | abierto |
+| F-10 | `resume` entre cuentas | buscar sesiones y reanudar con la cuenta correcta | abierto |
+| F-11 | Restauración selectiva | restaurar solo paneles con agente vivo | abierto |
+| F-12 | Notificación nativa con contexto | «<agente> terminó / CI rojo»; clic → panel | abierto |
+| F-13 | Pegado grande a fichero | pegados largos → fichero temporal y se manda la ruta | abierto |
+| F-14 | CI por panel | estado de CI de la rama del panel | abierto |
+
+## Ola 4: extras
+
+| Id | Qué | Criterio observable | Estado |
+|---|---|---|---|
+| X-1 | `mod-usage`: panel de uso (tokens, tareas, modelos, agentes; Claude, codex y agy) como `assets/HXqFtqPXgAAf9KE.jpeg`, en capa superpuesta, pestaña o barra inferior | `termctl run usage.open` lo abre; `esc` lo cierra; filtros 7/30/90 días con ratón y teclado | abierto |
+| X-2 | `mod-video`: reproductor con `ffmpeg` en proceso aparte; play/pausa, fotograma a fotograma, velocidad | `termctl run video.open <f>.webm` | abierto |
+| X-3 | Grabaciones asciinema `.cast` reproducidas por `term-vt` | `.cast` de prueba se ve igual que en vivo | abierto |
+| X-4 | `mod-script`: Lua (`mlua`) | comando definido en Lua funciona; presupuestos §9 iguales con y sin el módulo | abierto |

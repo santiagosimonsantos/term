@@ -1,0 +1,77 @@
+#!/bin/sh
+# tools/ci.sh: gate before every PR; CI_BASELINE=1 lowers (never raises) tools/ci-baseline.txt; J=<jobs>.
+set -u
+cd "$(dirname "$0")/.."
+[ -d /opt/homebrew/opt/rustup/bin ] && PATH=/opt/homebrew/opt/rustup/bin:$PATH
+export PATH
+J=${J:-2}
+BASE=tools/ci-baseline.txt
+O=target/ci
+mkdir -p $O
+T0=$(date +%s)
+fail=0
+summary=""
+failed=""
+step() { summary="$summary$(printf '%-8s %-6s %4ss  %s' "$1" "$2" "$3" "$4")
+"; [ "$2" = ok ] || { fail=1; failed="$failed $1"; }; }
+
+[ -f Cargo.toml ] || { echo "ci: no Cargo.toml yet (B-1)"; exit 2; }
+
+ratchet() {
+    [ -f $BASE ] || touch $BASE
+    awk -v kind="$1" -v upd="${CI_BASELINE:-}" -v base="$BASE" '
+        FILENAME == base { if ($1 == kind) b[$2] = $3; next }
+        { c[$2] = $3 }
+        END {
+            for (k in b) if (!(k in c)) c[k] = 0
+            for (k in c) {
+                n = (k in b) ? b[k] : 0
+                if (c[k] > n) { printf "  sube %s %s: %d -> %d\n", kind, k, n, c[k]; bad = 1 }
+                else if (c[k] < n && upd == "") { printf "  baja %s %s: %d -> %d (CI_BASELINE=1 tools/ci.sh baja la base)\n", kind, k, n, c[k]; bad = 1 }
+            }
+            exit bad
+        }' $BASE "$2"
+    r=$?
+    if [ -n "${CI_BASELINE:-}" ]; then
+        { grep -v "^$1 " $BASE; awk -v kind="$1" -v base="$BASE" '
+            FILENAME == base { if ($1 == kind) b[$2] = $3; next }
+            { n = ($2 in b) ? ($3 < b[$2] ? $3 : b[$2]) : $3; if (n > 0) print kind, $2, n }' $BASE "$2"; } | sort > $O/base.new
+        mv $O/base.new $BASE
+    fi
+    return $r
+}
+
+t=$(date +%s)
+if cargo fmt --all --check > $O/fmt.log 2>&1; then step fmt ok $(( $(date +%s) - t )) ""
+else step fmt FALLA $(( $(date +%s) - t )) "cargo fmt --all"; head -20 $O/fmt.log; fi
+
+t=$(date +%s)
+if cargo clippy --workspace --all-targets -j$J --message-format=json -q > $O/clippy.json 2> $O/clippy.err; then
+    python3 -c '
+import json, sys
+seen = set()
+for l in open(sys.argv[1]):
+    m = json.loads(l)
+    d = m.get("message") if m.get("reason") == "compiler-message" else None
+    if not d or d["level"] != "warning" or not d.get("code"):
+        continue
+    sp = next(s for s in d["spans"] if s["is_primary"])
+    seen.add((d["code"]["code"], sp["file_name"], sp["line_start"], sp["column_start"]))
+for k in sorted(seen):
+    print("%s %s:%d:%d" % k)
+' $O/clippy.json > $O/clippy.txt
+    awk '{ n[$1]++ } END { for (k in n) print "clippy", k, n[k] }' $O/clippy.txt > $O/clippy.count
+    total=$(wc -l < $O/clippy.txt | tr -d ' ')
+    if ratchet clippy $O/clippy.count > $O/clippy.diff; then step clippy ok $(( $(date +%s) - t )) "$total avisos"
+    else step clippy FALLA $(( $(date +%s) - t )) "$total avisos, distinto de la base"; cat $O/clippy.diff; fi
+else
+    step clippy FALLA $(( $(date +%s) - t )) "no compila"; tail -20 $O/clippy.err
+fi
+
+t=$(date +%s)
+if cargo test --workspace -j$J -q > $O/test.log 2>&1; then step test ok $(( $(date +%s) - t )) "$(grep -E '^test result' $O/test.log | awk '{p+=$4} END {print p+0 " pasan"}')"
+else step test FALLA $(( $(date +%s) - t )) ""; grep -E '^(---- |test .* FAILED|error)' $O/test.log | head -20; fi
+
+printf '\n%s' "$summary"
+echo "ci: $(if [ $fail = 0 ]; then echo ok; else echo "FAIL$failed"; fi) en $(( $(date +%s) - T0 )) s ($(git rev-parse --short HEAD 2>/dev/null)$(git diff --quiet HEAD 2>/dev/null || echo ' + sin commitear'))"
+exit $fail
