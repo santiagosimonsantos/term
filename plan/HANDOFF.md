@@ -37,3 +37,4 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 - 2026-11-22: ola 0 integrada salvo B-4 (CI en macOS, usuario). Contratos aprobados. Ola 1 tanda 1a lanzada (T-1 codex, T-3 agy).
 - 2026-11-22: T-3 integrado. Pendiente: medir recarga de config en macOS; el test de 100 ms reintenta la escritura (aceptado).
 - 2026-11-22: T-4 integrado; frame_bench release 0,2 ms/fotograma (RTX 4070 Ti SUPER, Vulkan, agy). macOS sin medir.
+- 2026-11-22: T-1 integrado (causa del cuelgue: Command retenía el slave en el padre; 200/200 sin cuelgue, verificador). macOS sin probar.
