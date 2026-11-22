@@ -42,3 +42,4 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 - 2026-11-22: T-5 integrado. NO VERIFICADO: teclear en vivo en la captura (inyectar teclas en el compositor está vedado) y teclas muertas; macOS sin probar.
 - 2026-11-22: contrato term-core ajustado: MouseKind::Wheel lleva unit (Lines/Pixels); ambigüedad detectada en la revisión de T-6.
 - 2026-11-22: arreglo de term-platform: sin repintado en Resized/ScaleFactorChanged que no cambian nada (fdc3c97).
+- 2026-11-22: T-6 integrado (mod-shell); la evidencia vim/htop/less la hace T-8.
