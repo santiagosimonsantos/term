@@ -8,6 +8,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ use std::time::Duration;
 const TIOCSCTTY: libc::c_ulong = 0x20007461;
 #[cfg(not(target_os = "macos"))]
 const TIOCSCTTY: libc::c_ulong = libc::TIOCSCTTY as libc::c_ulong;
+static PTSNAME_LOCK: Mutex<()> = Mutex::new(());
 
 pub struct SpawnOptions {
     pub program: Option<OsString>,
@@ -58,11 +60,16 @@ impl Pty {
         if unsafe { libc::grantpt(fd) } < 0 || unsafe { libc::unlockpt(fd) } < 0 {
             return Err(io::Error::last_os_error());
         }
-        let slave_name = unsafe { libc::ptsname(fd) };
-        if slave_name.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let slave_name = unsafe { CStr::from_ptr(slave_name) }.to_owned();
+        let slave_name = {
+            let _guard = PTSNAME_LOCK
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let name = unsafe { libc::ptsname(fd) };
+            if name.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            unsafe { CStr::from_ptr(name) }.to_owned()
+        };
         let slave_path = OsStr::from_bytes(slave_name.as_bytes());
         let slave = OpenOptions::new()
             .read(true)
