@@ -2288,6 +2288,7 @@ dependencies = [
 name = "term-app"
 version = "0.0.0"
 dependencies = [
+ "mod-shell",
  "serde_json",
  "term-config",
  "term-core",
