@@ -143,18 +143,26 @@ fn main() -> ExitCode {
     );
 
     let (tx, requests) = mpsc::channel();
-    let server = term_ipc::default_state_dir()
+    let state = term_ipc::default_state_dir();
+    let socket = state
+        .as_ref()
+        .map(|d| d.join(format!("term-{}.sock", std::process::id())));
+    // SAFETY: no other thread exists yet; the server below is the first one we spawn.
+    match &socket {
+        Some(p) => unsafe { std::env::set_var(term_ipc::SOCKET_ENV, p) },
+        None => unsafe { std::env::remove_var(term_ipc::SOCKET_ENV) },
+    }
+    let server = state
         .ok_or_else(|| "no state directory (HOME unset)".to_string())
         .and_then(|d| {
             Server::start(&d, app.command_specs(), tx, waker.clone()).map_err(|e| e.to_string())
         });
-    // SAFETY: the only other thread alive is the socket acceptor, which never reads the environment.
     match &server {
-        Ok(s) => unsafe { std::env::set_var(term_ipc::SOCKET_ENV, s.socket_path()) },
-        Err(e) => {
-            log(&format!("control socket: {e}"));
-            unsafe { std::env::remove_var(term_ipc::SOCKET_ENV) }
+        Ok(s) if Some(s.socket_path()) != socket.as_deref() => {
+            log("control socket path differs from TERM_SOCKET")
         }
+        Ok(_) => {}
+        Err(e) => log(&format!("control socket: {e}")),
     }
     app.start();
 
