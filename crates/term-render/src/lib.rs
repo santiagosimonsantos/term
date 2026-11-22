@@ -748,7 +748,6 @@ impl Renderer {
 
         let font_size_px = self.fonts.size * scale;
         let line_h_px = cell_h;
-        let family = self.fonts.family.clone();
         let mut cluster = String::new();
 
         for r in 0..rows {
@@ -767,26 +766,14 @@ impl Renderer {
                 let bold = cell.attrs.contains(CellAttrs::BOLD);
                 let italic = cell.attrs.contains(CellAttrs::ITALIC);
                 let shaped = if cell.extra.is_empty() {
-                    self.text.shape_cell_char(
-                        cell.ch,
-                        &family,
-                        font_size_px,
-                        line_h_px,
-                        bold,
-                        italic,
-                    )
+                    self.text
+                        .shape_cell_char(cell.ch, font_size_px, line_h_px, bold, italic)
                 } else {
                     cluster.clear();
                     cluster.push(cell.ch);
                     cluster.push_str(&cell.extra);
-                    self.text.shape_cluster(
-                        &cluster,
-                        &family,
-                        font_size_px,
-                        line_h_px,
-                        bold,
-                        italic,
-                    )
+                    self.text
+                        .shape_cluster(&cluster, font_size_px, line_h_px, bold, italic)
                 };
                 if let Some(s) = shaped {
                     let fg = if cell.attrs.contains(CellAttrs::DIM) {

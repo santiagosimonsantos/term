@@ -46,6 +46,7 @@ impl Fonts {
 pub(crate) struct TextEngine {
     pub font_system: FontSystem,
     pub swash_cache: SwashCache,
+    resolved_family: Option<String>,
     scratch: Buffer,
     cell_glyphs: HashMap<CellGlyphKey, Option<ShapedCell>>,
     rgba_scratch: Vec<u8>,
@@ -77,13 +78,14 @@ pub(crate) struct ShapedGlyph {
 
 impl TextEngine {
     pub fn new(fonts: &Fonts) -> Self {
-        let font_system = build_font_system(fonts);
+        let mut font_system = build_font_system(fonts);
+        let resolved_family = resolve_family(font_system.db(), &fonts.family);
         let swash_cache = SwashCache::new();
-        let mut temp_fs = font_system;
-        let scratch = Buffer::new(&mut temp_fs, Metrics::new(fonts.size.max(1.0), 16.0));
+        let scratch = Buffer::new(&mut font_system, Metrics::new(fonts.size.max(1.0), 16.0));
         Self {
-            font_system: temp_fs,
+            font_system,
             swash_cache,
+            resolved_family,
             scratch,
             cell_glyphs: HashMap::new(),
             rgba_scratch: Vec::new(),
@@ -92,11 +94,17 @@ impl TextEngine {
 
     pub fn reset_fonts(&mut self, fonts: &Fonts) {
         self.font_system = build_font_system(fonts);
+        self.resolved_family = resolve_family(self.font_system.db(), &fonts.family);
         self.cell_glyphs.clear();
     }
 
     pub fn measure_cell(&mut self, fonts: &Fonts) -> Size {
-        measure_cell_with(&mut self.font_system, &mut self.scratch, fonts)
+        measure_cell_with(
+            &mut self.font_system,
+            &mut self.scratch,
+            fonts,
+            self.resolved_family.as_deref(),
+        )
     }
 
     pub fn shape_line(
@@ -116,14 +124,20 @@ impl TextEngine {
         self.scratch.set_metrics(&mut self.font_system, metrics);
         self.scratch.set_wrap(&mut self.font_system, Wrap::None);
         self.scratch.set_size(&mut self.font_system, None, None);
-        let mut attrs = Attrs::new()
+        let resolved_custom = family.and_then(|f| resolve_family(self.font_system.db(), f));
+        let fam = match family {
+            Some(_) => resolved_custom
+                .as_deref()
+                .map_or(Family::Monospace, Family::Name),
+            None => self
+                .resolved_family
+                .as_deref()
+                .map_or(Family::Monospace, Family::Name),
+        };
+        let attrs = Attrs::new()
+            .family(fam)
             .weight(to_cosmic_weight(weight))
             .style(if italic { Style::Italic } else { Style::Normal });
-        if let Some(fam) = family {
-            attrs = attrs.family(Family::Name(fam));
-        } else {
-            attrs = attrs.family(Family::Monospace);
-        }
         self.scratch
             .set_text(&mut self.font_system, text, &attrs, Shaping::Advanced);
         self.scratch
@@ -144,7 +158,6 @@ impl TextEngine {
     pub fn shape_cell_char(
         &mut self,
         ch: char,
-        family: &str,
         size_px: f32,
         line_h_px: f32,
         bold: bool,
@@ -162,7 +175,7 @@ impl TextEngine {
         }
         let mut buf = [0u8; 4];
         let s = ch.encode_utf8(&mut buf);
-        let shaped = self.shape_cluster(s, family, size_px, line_h_px, bold, italic);
+        let shaped = self.shape_cluster(s, size_px, line_h_px, bold, italic);
         self.cell_glyphs.insert(key, shaped);
         shaped
     }
@@ -170,7 +183,6 @@ impl TextEngine {
     pub fn shape_cluster(
         &mut self,
         text: &str,
-        family: &str,
         size_px: f32,
         line_h_px: f32,
         bold: bool,
@@ -180,8 +192,12 @@ impl TextEngine {
         self.scratch.set_metrics(&mut self.font_system, metrics);
         self.scratch.set_wrap(&mut self.font_system, Wrap::None);
         self.scratch.set_size(&mut self.font_system, None, None);
+        let fam = self
+            .resolved_family
+            .as_deref()
+            .map_or(Family::Monospace, Family::Name);
         let attrs = Attrs::new()
-            .family(Family::Name(family))
+            .family(fam)
             .weight(if bold {
                 CosmicWeight::BOLD
             } else {
@@ -250,17 +266,23 @@ impl TextEngine {
 
 pub fn cell_size(fonts: &Fonts) -> Size {
     let mut fs = build_font_system(fonts);
+    let resolved = resolve_family(fs.db(), &fonts.family);
     let mut buf = Buffer::new(&mut fs, Metrics::new(fonts.size.max(1.0), 16.0));
-    measure_cell_with(&mut fs, &mut buf, fonts)
+    measure_cell_with(&mut fs, &mut buf, fonts, resolved.as_deref())
 }
 
-fn measure_cell_with(fs: &mut FontSystem, buf: &mut Buffer, fonts: &Fonts) -> Size {
+fn measure_cell_with(
+    fs: &mut FontSystem,
+    buf: &mut Buffer,
+    fonts: &Fonts,
+    resolved_family: Option<&str>,
+) -> Size {
     let size = fonts.size.max(1.0);
     let line_h = (size * fonts.line_height.max(0.5)).round().max(1.0);
     buf.set_metrics(fs, Metrics::new(size, line_h));
     buf.set_wrap(fs, Wrap::None);
     buf.set_size(fs, None, None);
-    let attrs = Attrs::new().family(Family::Name(&fonts.family));
+    let attrs = Attrs::new().family(resolved_family.map_or(Family::Monospace, Family::Name));
     buf.set_text(fs, "M", &attrs, Shaping::Basic);
     buf.shape_until_scroll(fs, false);
     let advance = buf
@@ -273,6 +295,40 @@ fn measure_cell_with(fs: &mut FontSystem, buf: &mut Buffer, fonts: &Fonts) -> Si
     Size::new(advance, line_h)
 }
 
+fn resolve_family(db: &fontdb::Database, requested: &str) -> Option<String> {
+    let req = requested.trim();
+    if req.is_empty() {
+        return None;
+    }
+    for face in db.faces() {
+        if let Some((name, _)) = face
+            .families
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(req))
+        {
+            return Some(name.clone());
+        }
+    }
+    let norm_req: String = req
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    for face in db.faces().filter(|f| f.monospaced) {
+        for (name, _) in &face.families {
+            let norm_name: String = name
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            if norm_name.starts_with(&norm_req) {
+                return Some(name.clone());
+            }
+        }
+    }
+    None
+}
+
 fn build_font_system(fonts: &Fonts) -> FontSystem {
     if fonts.extra_fonts.is_empty() {
         FontSystem::new()
@@ -282,7 +338,15 @@ fn build_font_system(fonts: &Fonts) -> FontSystem {
             let owned: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(data.to_vec());
             db.load_font_source(fontdb::Source::Binary(owned));
         }
-        db.set_monospace_family(&fonts.family);
+        let mono_family = resolve_family(&db, &fonts.family).or_else(|| {
+            db.faces()
+                .find(|f| f.monospaced)
+                .and_then(|f| f.families.first())
+                .map(|(n, _)| n.clone())
+        });
+        if let Some(fam) = mono_family {
+            db.set_monospace_family(&fam);
+        }
         FontSystem::new_with_locale_and_db("en-US".into(), db)
     }
 }
@@ -293,5 +357,77 @@ fn to_cosmic_weight(w: Weight) -> CosmicWeight {
         Weight::Regular => CosmicWeight::NORMAL,
         Weight::Medium => CosmicWeight::MEDIUM,
         Weight::Bold => CosmicWeight::BOLD,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_font_falls_back_to_monospace_matching_cell_width() {
+        let fonts = Fonts::new("NoSuchFontFamilyXYZ", 14.0, 1.2).with_font_bytes(
+            include_bytes!("../tests/fonts/LiberationMono-Regular.ttf").as_slice(),
+        );
+        let mut engine = TextEngine::new(&fonts);
+        let cell = engine.measure_cell(&fonts);
+        assert_eq!(cell, cell_size(&fonts));
+
+        let mut buf = Buffer::new(&mut engine.font_system, Metrics::new(fonts.size, cell.h));
+        let fam = engine
+            .resolved_family
+            .as_deref()
+            .map_or(Family::Monospace, Family::Name);
+        let attrs = Attrs::new().family(fam);
+        buf.set_text(
+            &mut engine.font_system,
+            "MMMM|||| iiii",
+            &attrs,
+            Shaping::Advanced,
+        );
+        buf.shape_until_scroll(&mut engine.font_system, false);
+
+        let glyphs: Vec<_> = buf.layout_runs().flat_map(|r| r.glyphs).collect();
+        assert_eq!(glyphs.len(), "MMMM|||| iiii".len());
+        for g in glyphs {
+            assert!(
+                (g.w - cell.w).abs() < 0.05,
+                "glyph width {} differed from cell width {}",
+                g.w,
+                cell.w
+            );
+        }
+    }
+
+    #[test]
+    fn default_system_font_resolves_monospaced_cell_width() {
+        let fonts = Fonts::default();
+        let mut engine = TextEngine::new(&fonts);
+        let cell = engine.measure_cell(&fonts);
+
+        let mut buf = Buffer::new(&mut engine.font_system, Metrics::new(fonts.size, cell.h));
+        let fam = engine
+            .resolved_family
+            .as_deref()
+            .map_or(Family::Monospace, Family::Name);
+        let attrs = Attrs::new().family(fam);
+        buf.set_text(
+            &mut engine.font_system,
+            "MMMM|||| iiii",
+            &attrs,
+            Shaping::Advanced,
+        );
+        buf.shape_until_scroll(&mut engine.font_system, false);
+
+        let glyphs: Vec<_> = buf.layout_runs().flat_map(|r| r.glyphs).collect();
+        assert_eq!(glyphs.len(), "MMMM|||| iiii".len());
+        for g in glyphs {
+            assert!(
+                (g.w - cell.w).abs() < 0.05,
+                "glyph width {} differed from cell width {}",
+                g.w,
+                cell.w
+            );
+        }
     }
 }
