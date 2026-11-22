@@ -1,0 +1,12 @@
+binario: target/debug/term (508f0c4); config: shell = /bin/sh -i; compilado con --no-default-features
+fotogramas a los 5 s: 3; a los 15 s: 3; en 10 s de reposo: 0
+termctl list:
+layout.overlay	open a component full screen, esc closes it: layout.overlay <component>
+layout.toggle	show or hide a zone: layout.toggle <zone>
+theme.set	switch theme: theme.set <name>
+window.opacity	background opacity: window.opacity <0..1>
+termctl run theme.set papel -> 0
+termctl run window.opacity 0.8 -> 0
+termctl: theme 'nope' not found
+termctl run theme.set nope -> 1
+fotogramas tras comandos: 5

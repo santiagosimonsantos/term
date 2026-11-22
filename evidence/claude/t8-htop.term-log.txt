@@ -1,0 +1,7 @@
+term: frame 1 at 0.23s by app components_drawn 1
+term: frame 2 at 0.23s by platform components_drawn 2
+term: frame 3 at 0.27s by platform components_drawn 3
+term: frame 4 at 1.05s by app components_drawn 4
+term: frame 5 at 1.13s by app components_drawn 5
+term: frame 6 at 2.63s by app components_drawn 6
+term: frame 7 at 4.16s by app components_drawn 7

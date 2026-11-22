@@ -1,0 +1,7 @@
+$ cargo build -p term-app --no-default-features
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
+exit 0
+
+$ cargo build -p term-app
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.07s
+exit 0
