@@ -44,3 +44,4 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 - 2026-11-22: arreglo de term-platform: sin repintado en Resized/ScaleFactorChanged que no cambian nada (fdc3c97).
 - 2026-11-22: T-6 integrado (mod-shell); la evidencia vim/htop/less la hace T-8.
 - 2026-11-22: T-8 integrado: term arranca con y sin mod-shell, 0 fotogramas en reposo, termctl en vivo, vim/htop/more en evidence/claude/ (less no instalado). Abiertos R-2 (texto espaciado) y R-3 (tamaño inicial de la PTY).
+- 2026-11-22: R-2 integrado: la fuente pedida no existía y cosmic-text caía en FreeSans; ahora se resuelve a una monoespaciada.
