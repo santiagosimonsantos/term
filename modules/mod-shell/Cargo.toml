@@ -1,0 +1,11 @@
+[package]
+name = "mod-shell"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+term-core = { path = "../../crates/term-core" }
+term-pty = { path = "../../crates/term-pty" }
+term-vt = { path = "../../crates/term-vt" }
