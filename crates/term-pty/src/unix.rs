@@ -57,8 +57,8 @@ impl Pty {
         if slave_name.is_null() {
             return Err(io::Error::last_os_error());
         }
-        let slave_name = unsafe { CStr::from_ptr(slave_name) };
-        let slave_path = OsStr::from_bytes(slave_name.to_bytes());
+        let slave_name = unsafe { CStr::from_ptr(slave_name) }.to_owned();
+        let slave_path = OsStr::from_bytes(slave_name.as_bytes());
         let slave = OpenOptions::new()
             .read(true)
             .write(true)
@@ -90,12 +90,23 @@ impl Pty {
         command.stdout(Stdio::from(slave.try_clone()?));
         command.stderr(Stdio::from(slave));
         unsafe {
-            command.pre_exec(|| {
+            command.pre_exec(move || {
                 if libc::setsid() < 0 {
                     return Err(io::Error::last_os_error());
                 }
-                if libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY, 0) < 0 {
+                let fd = libc::open(slave_name.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC);
+                if fd < 0 {
                     return Err(io::Error::last_os_error());
+                }
+                for target in 0..=2 {
+                    if libc::dup2(fd, target) < 0 {
+                        let error = io::Error::last_os_error();
+                        libc::close(fd);
+                        return Err(error);
+                    }
+                }
+                if fd > 2 {
+                    libc::close(fd);
                 }
                 Ok(())
             });
