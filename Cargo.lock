@@ -1369,6 +1369,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "term-ipc"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "term-core",
+]
+
+[[package]]
 name = "term-pty"
 version = "0.0.0"
 dependencies = [
@@ -1402,6 +1410,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "termctl"
+version = "0.0.0"
+dependencies = [
+ "term-ipc",
 ]
 
 [[package]]
