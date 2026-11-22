@@ -6,10 +6,11 @@ mod windows;
 #[cfg(unix)]
 use unix as sys;
 
+use std::io::Read;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -19,6 +20,19 @@ use term_core::{Command, CommandSpec, Waker};
 
 pub const SOCKET_ENV: &str = "TERM_SOCKET";
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy)]
+struct Limits {
+    max_line: usize,
+    idle: Duration,
+    max_conns: usize,
+}
+
+const LIMITS: Limits = Limits {
+    max_line: 64 * 1024,
+    idle: Duration::from_secs(30),
+    max_conns: 16,
+};
 
 /// A command received over the socket; the main loop answers through `reply`.
 pub struct Request {
@@ -39,20 +53,40 @@ impl Server {
         requests: Sender<Request>,
         waker: Waker,
     ) -> io::Result<Server> {
-        std::fs::create_dir_all(dir)?;
+        Self::start_with(dir, specs, requests, waker, LIMITS)
+    }
+
+    fn start_with(
+        dir: &Path,
+        specs: Vec<CommandSpec>,
+        requests: Sender<Request>,
+        waker: Waker,
+        limits: Limits,
+    ) -> io::Result<Server> {
+        sys::prepare_dir(dir)?;
         let path = dir.join(format!("term-{}.sock", std::process::id()));
         let listener = sys::listen(&path)?;
         let stop = Arc::new(AtomicBool::new(false));
         let specs = Arc::new(specs);
         let accept_stop = stop.clone();
+        let conns = Arc::new(AtomicUsize::new(0));
         let thread = thread::spawn(move || {
             for stream in listener.incoming() {
                 if accept_stop.load(Ordering::SeqCst) {
                     break;
                 }
-                let Ok(stream) = stream else { continue };
+                let Ok(mut stream) = stream else { continue };
+                if conns.load(Ordering::SeqCst) >= limits.max_conns {
+                    let _ = writeln!(stream, "{}", fail(None, "too many connections"));
+                    continue;
+                }
+                conns.fetch_add(1, Ordering::SeqCst);
                 let (specs, requests, waker) = (specs.clone(), requests.clone(), waker.clone());
-                thread::spawn(move || serve(stream, &specs, &requests, &waker));
+                let conns = conns.clone();
+                thread::spawn(move || {
+                    serve(stream, &specs, &requests, &waker, limits);
+                    conns.fetch_sub(1, Ordering::SeqCst);
+                });
             }
         });
         Ok(Server {
@@ -78,13 +112,34 @@ impl Drop for Server {
     }
 }
 
-fn serve(stream: sys::Stream, specs: &[CommandSpec], requests: &Sender<Request>, waker: &Waker) {
+fn serve(
+    stream: sys::Stream,
+    specs: &[CommandSpec],
+    requests: &Sender<Request>,
+    waker: &Waker,
+    limits: Limits,
+) {
+    let _ = stream.set_read_timeout(Some(limits.idle));
     let Ok(read_half) = stream.try_clone() else {
         return;
     };
     let mut out = stream;
-    for line in BufReader::new(read_half).lines() {
-        let Ok(line) = line else { return };
+    let mut reader = BufReader::new(read_half);
+    loop {
+        let mut buf = Vec::new();
+        let n = reader
+            .by_ref()
+            .take(limits.max_line as u64 + 1)
+            .read_until(b'\n', &mut buf);
+        match n {
+            Ok(0) | Err(_) => return,
+            Ok(_) if buf.last() != Some(&b'\n') && buf.len() > limits.max_line => {
+                let _ = writeln!(out, "{}", fail(None, "line too long"));
+                return;
+            }
+            Ok(_) => {}
+        }
+        let line = String::from_utf8_lossy(&buf);
         if line.trim().is_empty() {
             continue;
         }
@@ -175,7 +230,14 @@ pub fn resolve_socket(socket: Option<&Path>, dir: &Path) -> Result<PathBuf, Stri
     if let Some(p) = std::env::var_os(SOCKET_ENV).filter(|p| !p.is_empty()) {
         return Ok(PathBuf::from(p));
     }
-    let mut live = sys::live_sockets(dir);
+    let mut live: Vec<PathBuf> = sys::candidate_sockets(dir)
+        .into_iter()
+        .filter(|p| {
+            Client::connect(p)
+                .and_then(|mut c| c.list().map_err(io::Error::other))
+                .is_ok()
+        })
+        .collect();
     match live.len() {
         0 => Err(format!("no running terminal in {}", dir.display())),
         1 => Ok(live.remove(0)),
@@ -306,6 +368,90 @@ mod tests {
         drop(raw);
         drop(server);
         loop_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn start_limited(dir: &Path, limits: Limits) -> (Server, Receiver<Request>) {
+        let (tx, rx) = mpsc::channel();
+        let server = Server::start_with(dir, specs(), tx, Waker::new(|| {}), limits).unwrap();
+        (server, rx)
+    }
+
+    #[test]
+    fn oversized_line_is_rejected() {
+        let dir = tmp("big");
+        let limits = Limits {
+            max_line: 64,
+            ..LIMITS
+        };
+        let (server, _rx) = start_limited(&dir, limits);
+        let mut raw = sys::connect(server.socket_path()).unwrap();
+        raw.write_all(&[b'a'; 200]).unwrap();
+        let mut line = String::new();
+        BufReader::new(&raw).read_line(&mut line).unwrap();
+        assert!(line.contains("line too long"), "{line}");
+        line.clear();
+        assert_eq!(BufReader::new(&raw).read_line(&mut line).unwrap(), 0);
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn silent_client_is_closed() {
+        let dir = tmp("idle");
+        let limits = Limits {
+            idle: Duration::from_millis(100),
+            ..LIMITS
+        };
+        let (server, _rx) = start_limited(&dir, limits);
+        let raw = sys::connect(server.socket_path()).unwrap();
+        let mut line = String::new();
+        assert_eq!(BufReader::new(&raw).read_line(&mut line).unwrap(), 0);
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn connection_over_the_limit_is_rejected() {
+        let dir = tmp("conns");
+        let limits = Limits {
+            max_conns: 2,
+            ..LIMITS
+        };
+        let (server, _rx) = start_limited(&dir, limits);
+        let held: Vec<_> = (0..2)
+            .map(|_| sys::connect(server.socket_path()).unwrap())
+            .collect();
+        let extra = sys::connect(server.socket_path()).unwrap();
+        let mut line = String::new();
+        BufReader::new(&extra).read_line(&mut line).unwrap();
+        assert!(line.contains("too many connections"), "{line}");
+        drop(held);
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_state_dir_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp("open");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (tx, _rx) = mpsc::channel();
+        assert!(Server::start(&dir, specs(), tx, Waker::new(|| {})).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn foreign_file_at_socket_path_is_kept() {
+        let dir = tmp("file");
+        let (server, _rx, _w) = start(&dir);
+        let path = server.socket_path().to_owned();
+        drop(server);
+        std::fs::write(&path, "x").unwrap();
+        let (tx, _rx) = mpsc::channel();
+        assert!(Server::start(&dir, specs(), tx, Waker::new(|| {})).is_err());
+        assert!(path.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

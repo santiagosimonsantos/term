@@ -1372,6 +1372,7 @@ dependencies = [
 name = "term-ipc"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "serde_json",
  "term-core",
 ]
