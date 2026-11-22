@@ -45,3 +45,4 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 - 2026-11-22: T-6 integrado (mod-shell); la evidencia vim/htop/less la hace T-8.
 - 2026-11-22: T-8 integrado: term arranca con y sin mod-shell, 0 fotogramas en reposo, termctl en vivo, vim/htop/more en evidence/claude/ (less no instalado). Abiertos R-2 (texto espaciado) y R-3 (tamaño inicial de la PTY).
 - 2026-11-22: R-2 integrado: la fuente pedida no existía y cosmic-text caía en FreeSans; ahora se resuelve a una monoespaciada.
+- 2026-11-22: R-3 integrado (la PTY nace en el primer draw). Medido en Hyprland: el primer draw llega antes del mosaico (stty size 84x103 al arrancar, 84x419 a los 2 s; SIGWINCH llega). Programas que ignoran SIGWINCH (more) ven el tamaño inicial.
