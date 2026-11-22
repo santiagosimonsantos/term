@@ -278,21 +278,23 @@ fn parse_keys(
     };
     let mut keys = Vec::with_capacity(map.len());
     for (chord_str, cmd_val) in map {
-        let Some(cmd_str) = cmd_val.as_str() else {
-            errors.push(format!("config.keys.{chord_str}: expected string command"));
-            continue;
-        };
         let Some(chord) = KeyChord::parse(chord_str) else {
             errors.push(format!("config.keys: invalid key chord '{chord_str}'"));
             continue;
         };
-        let Some(cmd) = Command::parse(cmd_str) else {
-            errors.push(format!(
-                "config.keys.{chord_str}: invalid command '{cmd_str}'"
-            ));
-            continue;
-        };
-        keys.push((chord, cmd));
+        let cmd = cmd_val.as_str().and_then(Command::parse);
+        match cmd {
+            Some(cmd) => keys.push((chord, cmd)),
+            None => {
+                errors.push(format!(
+                    "config.keys.{chord_str}: invalid command {:?}",
+                    cmd_val
+                ));
+                if let Some((_, prev_cmd)) = fallback.iter().find(|(c, _)| *c == chord) {
+                    keys.push((chord, prev_cmd.clone()));
+                }
+            }
+        }
     }
     keys
 }

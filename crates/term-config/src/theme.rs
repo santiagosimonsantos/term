@@ -17,12 +17,29 @@ pub(crate) fn load_theme_values(
 ) -> HashMap<String, ThemeValue> {
     let base_tokens = load_base_tokens(dir);
     let mut visited = HashSet::new();
-    let err_before = errors.len();
-    let mut resolved = resolve_theme(dir, name, &mut visited, errors);
-    let had_fatal = resolved.is_empty() && errors.len() > err_before;
+    let mut invalid_keys = HashSet::new();
+    let mut fatal = false;
+    let mut resolved = resolve_theme(
+        dir,
+        name,
+        &mut visited,
+        &mut invalid_keys,
+        &mut fatal,
+        errors,
+    );
 
-    if had_fatal && let Some(prev) = fallback {
+    if fatal && let Some(prev) = fallback {
         resolved = prev.clone();
+    } else {
+        for key in &invalid_keys {
+            if let Some(prev_val) = fallback.and_then(|f| f.get(key).copied()) {
+                resolved.insert(key.clone(), prev_val);
+            } else if !resolved.contains_key(key)
+                && let Some(base_val) = base_tokens.get(key).copied()
+            {
+                resolved.insert(key.clone(), base_val);
+            }
+        }
     }
 
     let mut missing = Vec::new();
@@ -34,7 +51,7 @@ pub(crate) fn load_theme_values(
         }
     }
 
-    if !missing.is_empty() && !had_fatal {
+    if !missing.is_empty() && !fatal {
         missing.sort();
         errors.push(format!(
             "theme '{name}': missing {} token(s) (e.g. '{}')",
@@ -48,18 +65,33 @@ pub(crate) fn load_theme_values(
 
 fn load_base_tokens(dir: &Path) -> HashMap<String, ThemeValue> {
     let mut ignore_errors = Vec::new();
+    let mut ignore_invalid = HashSet::new();
     if let Some(text) = read_theme_disk(dir, "base", &mut ignore_errors)
         && let Ok(table) = toml::from_str::<toml::Table>(&text)
     {
         let mut map = HashMap::new();
-        flatten_table("", &table, "base", &mut map, &mut ignore_errors);
+        flatten_table(
+            "",
+            &table,
+            "base",
+            &mut map,
+            &mut ignore_invalid,
+            &mut ignore_errors,
+        );
         if !map.is_empty() {
             return map;
         }
     }
     let table: toml::Table = toml::from_str(BUILTIN_BASE).expect("valid builtin base.toml");
     let mut map = HashMap::new();
-    flatten_table("", &table, "base", &mut map, &mut ignore_errors);
+    flatten_table(
+        "",
+        &table,
+        "base",
+        &mut map,
+        &mut ignore_invalid,
+        &mut ignore_errors,
+    );
     map
 }
 
@@ -67,26 +99,33 @@ fn resolve_theme(
     dir: &Path,
     name: &str,
     visited: &mut HashSet<String>,
+    invalid_keys: &mut HashSet<String>,
+    fatal: &mut bool,
     errors: &mut Vec<String>,
 ) -> HashMap<String, ThemeValue> {
     if !visited.insert(name.to_string()) {
         errors.push(format!("theme cycle detected at '{name}'"));
+        *fatal = true;
         return HashMap::new();
     }
 
     let Some(text) = read_theme_source(dir, name, errors) else {
+        *fatal = true;
         return HashMap::new();
     };
     let table: toml::Table = match toml::from_str(&text) {
         Ok(t) => t,
         Err(e) => {
             errors.push(format!("theme '{name}': {e}"));
+            *fatal = true;
             return HashMap::new();
         }
     };
 
     let mut values = match table.get("extends") {
-        Some(toml::Value::String(parent)) => resolve_theme(dir, parent, visited, errors),
+        Some(toml::Value::String(parent)) => {
+            resolve_theme(dir, parent, visited, invalid_keys, fatal, errors)
+        }
         Some(_) => {
             errors.push(format!("theme '{name}': 'extends' must be a string"));
             HashMap::new()
@@ -94,7 +133,7 @@ fn resolve_theme(
         None => HashMap::new(),
     };
 
-    flatten_table("", &table, name, &mut values, errors);
+    flatten_table("", &table, name, &mut values, invalid_keys, errors);
     values
 }
 
@@ -134,6 +173,7 @@ fn flatten_table(
     table: &toml::Table,
     theme_name: &str,
     out: &mut HashMap<String, ThemeValue>,
+    invalid_keys: &mut HashSet<String>,
     errors: &mut Vec<String>,
 ) {
     for (k, v) in table {
@@ -145,7 +185,7 @@ fn flatten_table(
         } else {
             format!("{prefix}.{k}")
         };
-        flatten_value(&key, v, theme_name, out, errors);
+        flatten_value(&key, v, theme_name, out, invalid_keys, errors);
     }
 }
 
@@ -154,31 +194,48 @@ fn flatten_value(
     val: &toml::Value,
     theme_name: &str,
     out: &mut HashMap<String, ThemeValue>,
+    invalid_keys: &mut HashSet<String>,
     errors: &mut Vec<String>,
 ) {
     match val {
-        toml::Value::Table(t) => flatten_table(key, t, theme_name, out, errors),
+        toml::Value::Table(t) => flatten_table(key, t, theme_name, out, invalid_keys, errors),
         toml::Value::Array(arr) => {
             for (i, item) in arr.iter().enumerate() {
-                flatten_value(&format!("{key}.{i}"), item, theme_name, out, errors);
+                flatten_value(
+                    &format!("{key}.{i}"),
+                    item,
+                    theme_name,
+                    out,
+                    invalid_keys,
+                    errors,
+                );
             }
         }
         toml::Value::String(s) => match Color::from_hex(s) {
             Some(c) => {
+                invalid_keys.remove(key);
                 out.insert(key.to_string(), ThemeValue::Color(c));
             }
-            None => errors.push(format!(
-                "theme '{theme_name}': invalid color '{s}' for '{key}'"
-            )),
+            None => {
+                invalid_keys.insert(key.to_string());
+                errors.push(format!(
+                    "theme '{theme_name}': invalid color '{s}' for '{key}'"
+                ));
+            }
         },
         toml::Value::Integer(n) => {
+            invalid_keys.remove(key);
             out.insert(key.to_string(), ThemeValue::Number(*n as f32));
         }
         toml::Value::Float(n) if n.is_finite() => {
+            invalid_keys.remove(key);
             out.insert(key.to_string(), ThemeValue::Number(*n as f32));
         }
-        _ => errors.push(format!(
-            "theme '{theme_name}': unsupported value for '{key}'"
-        )),
+        _ => {
+            invalid_keys.insert(key.to_string());
+            errors.push(format!(
+                "theme '{theme_name}': unsupported value for '{key}'"
+            ));
+        }
     }
 }

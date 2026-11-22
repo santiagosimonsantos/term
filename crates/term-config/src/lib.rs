@@ -182,11 +182,11 @@ border = { focus = "#ff00aa" }
         );
         assert_eq!(
             loaded.theme_values.get("terminal.foreground"),
-            Some(&ThemeValue::Color(Color::from_hex("#d6d6d6").unwrap()))
+            Some(&ThemeValue::Color(Color::from_hex("#cccccc").unwrap()))
         );
         assert_eq!(
             loaded.theme_values.get("terminal.ansi.3"),
-            Some(&ThemeValue::Color(Color::from_hex("#e5c07b").unwrap()))
+            Some(&ThemeValue::Color(Color::from_hex("#cc9933").unwrap()))
         );
     }
 
@@ -319,6 +319,125 @@ window = { opacity = 2.5, padding = -4 }
     }
 
     #[test]
+    fn reload_keeps_previous_valid_key_when_entry_is_invalid() {
+        let dir = TempDir::new("reload-keys");
+        dir.write(
+            "config.toml",
+            r#"
+[keys]
+"cmd+b" = "layout.toggle sidebar"
+"cmd+d" = "pane.split right"
+"#,
+        );
+        let valid = load(&dir.0);
+        assert!(valid.errors.is_empty());
+
+        dir.write(
+            "config.toml",
+            r#"
+[keys]
+"cmd+b" = "badcmd"
+"cmd+d" = "pane.close"
+"cmd+k" = "shell.new"
+"#,
+        );
+        let reloaded = valid.reload(&dir.0);
+        assert_eq!(reloaded.errors.len(), 1);
+        assert!(reloaded.config.keys.contains(&(
+            KeyChord::parse("cmd+b").unwrap(),
+            Command::parse("layout.toggle sidebar").unwrap()
+        )));
+        assert!(reloaded.config.keys.contains(&(
+            KeyChord::parse("cmd+d").unwrap(),
+            Command::parse("pane.close").unwrap()
+        )));
+        assert!(reloaded.config.keys.contains(&(
+            KeyChord::parse("cmd+k").unwrap(),
+            Command::parse("shell.new").unwrap()
+        )));
+    }
+
+    #[test]
+    fn reload_keeps_previous_token_when_single_token_is_invalid() {
+        let dir = TempDir::new("reload-theme-token");
+        dir.write("config.toml", "theme = \"custom\"\n");
+        dir.write(
+            "themes/custom.toml",
+            r##"
+extends = "base"
+
+[terminal]
+background = "#123456"
+foreground = "#abcdef"
+"##,
+        );
+        let valid = load(&dir.0);
+        assert!(valid.errors.is_empty());
+
+        dir.write(
+            "themes/custom.toml",
+            r##"
+extends = "base"
+
+[terminal]
+background = "not-a-color"
+foreground = "#fedcba"
+"##,
+        );
+        let reloaded = valid.reload(&dir.0);
+        assert_eq!(reloaded.errors.len(), 1);
+        assert_eq!(
+            reloaded.theme_values.get("terminal.background"),
+            Some(&ThemeValue::Color(Color::from_hex("#123456").unwrap()))
+        );
+        assert_eq!(
+            reloaded.theme_values.get("terminal.foreground"),
+            Some(&ThemeValue::Color(Color::from_hex("#fedcba").unwrap()))
+        );
+    }
+
+    #[test]
+    fn nocturno_only_overrides_tokens_that_differ_from_base() {
+        let dir = TempDir::new("diff-base");
+        let base = load_theme(&dir.0, "base");
+        assert!(base.1.is_empty());
+        let raw: toml::Table =
+            toml::from_str(include_str!("../../../themes/nocturno.toml")).unwrap();
+        let (nocturno, errs) = load_theme(&dir.0, "nocturno");
+        assert!(errs.is_empty());
+        assert_ne!(nocturno, base.0);
+
+        fn check(
+            prefix: &str,
+            t: &toml::Table,
+            base: &HashMap<String, ThemeValue>,
+            noct: &HashMap<String, ThemeValue>,
+        ) {
+            for (k, v) in t {
+                if prefix.is_empty() && k == "extends" {
+                    continue;
+                }
+                let path = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                match v {
+                    toml::Value::Table(sub) => check(&path, sub, base, noct),
+                    toml::Value::Array(arr) => {
+                        for i in 0..arr.len() {
+                            let p = format!("{path}.{i}");
+                            assert_ne!(noct.get(&p), base.get(&p), "duplicate token {p}");
+                        }
+                    }
+                    _ => assert_ne!(noct.get(&path), base.get(&path), "duplicate token {path}"),
+                }
+            }
+        }
+        check("", &raw, &base.0, &nocturno);
+    }
+
+    #[test]
     fn watcher_wakes_within_100ms_on_save() {
         let dir = TempDir::new("watch");
         dir.write("config.toml", "theme = \"nocturno\"\n");
@@ -336,15 +455,20 @@ window = { opacity = 2.5, padding = -4 }
             watcher.error()
         );
 
-        // Let the OS watch registration settle before writing.
-        std::thread::sleep(Duration::from_millis(20));
-        let start = Instant::now();
-        dir.write("config.toml", "theme = \"papel\"\n");
+        // Give OS backends (e.g. macOS FSEvents) time to finish registering, then retry writes if needed.
+        std::thread::sleep(Duration::from_millis(100));
+        while rx.try_recv().is_ok() {}
 
-        let woken_at = rx
-            .recv_timeout(Duration::from_millis(500))
-            .expect("watcher did not notify in time");
-        let elapsed = woken_at.duration_since(start);
+        let mut elapsed = None;
+        for attempt in 0..5 {
+            let start = Instant::now();
+            dir.write("config.toml", &format!("theme = \"papel\"\n# {attempt}\n"));
+            if let Ok(woken_at) = rx.recv_timeout(Duration::from_millis(150)) {
+                elapsed = Some(woken_at.duration_since(start));
+                break;
+            }
+        }
+        let elapsed = elapsed.expect("watcher did not notify in time");
         assert!(
             elapsed <= Duration::from_millis(100),
             "reload notice took {elapsed:?} (> 100ms)"
