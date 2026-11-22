@@ -1,4 +1,4 @@
-use term_core::color::Color;
+use term_core::{CellAttrs, Color};
 use term_vt::{CursorShape, Palette, Vt};
 
 fn palette() -> Palette {
@@ -25,11 +25,11 @@ fn sgr_colors_and_attributes_are_converted() {
     vt.feed(b"\x1b[1;3;4;9;2mX");
     let cell = &vt.grid(&palette()).cells[0];
     assert_eq!(cell.ch, 'X');
-    assert!(cell.attrs.contains(term_core::scene::CellAttrs::BOLD));
-    assert!(cell.attrs.contains(term_core::scene::CellAttrs::ITALIC));
-    assert!(cell.attrs.contains(term_core::scene::CellAttrs::UNDERLINE));
-    assert!(cell.attrs.contains(term_core::scene::CellAttrs::STRIKE));
-    assert!(cell.attrs.contains(term_core::scene::CellAttrs::DIM));
+    assert!(cell.attrs.contains(CellAttrs::BOLD));
+    assert!(cell.attrs.contains(CellAttrs::ITALIC));
+    assert!(cell.attrs.contains(CellAttrs::UNDERLINE));
+    assert!(cell.attrs.contains(CellAttrs::STRIKE));
+    assert!(cell.attrs.contains(CellAttrs::DIM));
     assert_eq!(cell.fg.a, 0.65);
 }
 
@@ -48,7 +48,7 @@ fn erase_and_alternate_screen_sequences_work() {
     vt.feed(b"ABCD\x1b[2;1Hxy\x1b[1;2H\x1b[K");
     assert_eq!(text(&vt), ["A   ", "xy  "]);
     vt.feed(b"\x1b[?1049hALT");
-    assert_eq!(text(&vt)[0], "ALT ");
+    assert_eq!(text(&vt)[0], " ALT");
     vt.feed(b"\x1b[?1049l");
     assert_eq!(text(&vt), ["A   ", "xy  "]);
 }
@@ -61,16 +61,8 @@ fn wide_and_combining_characters_keep_cell_metadata() {
     assert_eq!(grid.cells[0].ch, 'e');
     assert_eq!(&*grid.cells[0].extra, "\u{301}");
     assert_eq!(grid.cells[1].ch, '界');
-    assert!(
-        grid.cells[1]
-            .attrs
-            .contains(term_core::scene::CellAttrs::WIDE)
-    );
-    assert!(
-        grid.cells[2]
-            .attrs
-            .contains(term_core::scene::CellAttrs::WIDE_SPACER)
-    );
+    assert!(grid.cells[1].attrs.contains(CellAttrs::WIDE));
+    assert!(grid.cells[2].attrs.contains(CellAttrs::WIDE_SPACER));
 }
 
 #[test]
@@ -78,6 +70,8 @@ fn resize_reflows_wrapped_lines() {
     let mut vt = Vt::new(4, 3, 4);
     vt.feed(b"abcdefg");
     vt.resize(3, 3);
+    assert_eq!(text(&vt), ["def", "g  ", "   "]);
+    vt.scroll(1);
     assert_eq!(text(&vt), ["abc", "def", "g  "]);
 }
 

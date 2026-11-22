@@ -7,13 +7,12 @@ use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::vte::ansi::{
     Color as VtColor, CursorShape as VtCursorShape, NamedColor, Processor,
 };
-use term_core::color::Color;
-use term_core::geom::{Point, Size};
-use term_core::scene::{Cell, CellAttrs, CellGrid};
+use term_core::{Cell, CellAttrs, CellGrid, Color, Point, Size};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CursorShape {
     Block,
+    HollowBlock,
     Underline,
     Beam,
 }
@@ -125,7 +124,7 @@ impl Vt {
         let content = self.term.renderable_content();
         let cells = content
             .display_iter
-            .map(|indexed| convert_cell(indexed.cell, palette))
+            .map(|indexed| convert_cell(indexed.cell.clone(), palette))
             .collect();
         CellGrid {
             origin: Point::default(),
@@ -145,6 +144,7 @@ impl Vt {
         }
         let shape = match cursor.shape {
             VtCursorShape::Block => CursorShape::Block,
+            VtCursorShape::HollowBlock => CursorShape::HollowBlock,
             VtCursorShape::Underline => CursorShape::Underline,
             VtCursorShape::Beam => CursorShape::Beam,
             VtCursorShape::Hidden => return None,
