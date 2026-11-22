@@ -22,9 +22,9 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 | T-3 | `term-config`: config + temas con herencia, valores por defecto, recarga en caliente, errores sin caerse | agy | test de herencia y de tema incompleto; recarga < 100 ms medida | hecho (13f33be) |
 | T-4 | `term-render`: `Scene` → píxeles con `wgpu`, atlas de glifos (`cosmic-text`), rectángulos | agy | captura fuera de pantalla comparada con imagen de referencia | hecho (75bba65) |
 | T-5 | `term-platform`: ventana, teclado, IME, portapapeles, DPI, transparencia y desenfoque (macOS y Linux) | agy | evidencia de ventana en ambos SO, con `opacity` 1.0 y 0.85, texto nítido en ambas | hecho (13a8d9c) |
-| T-6 | `mod-shell`: panel de terminal (scroll, selección, copiar/pegar, cursor) | codex | `vim`, `htop` y `less` se ven bien (evidencia) | hecho (9b28a92; evidencia con T-8) |
+| T-6 | `mod-shell`: panel de terminal (scroll, selección, copiar/pegar, cursor) | codex | `vim`, `htop` y `less` se ven bien (evidencia) | hecho (9b28a92; evidencia evidence/claude/t8-*.png) |
 | T-7 | `term-ipc` + `termctl`: canal de control con los comandos del registro | agente (claude) | `termctl run theme.set papel` cambia el tema en marcha | hecho (dae0ad2) |
-| T-8 | `term-app`: composición, features por módulo, bucle con daño | claude | binario arranca con y sin `mod-shell` | en curso (agente) |
+| T-8 | `term-app`: composición, features por módulo, bucle con daño | claude | binario arranca con y sin `mod-shell` | hecho (3d50bfb) |
 | T-9 | `tools/bench`: presupuestos de §9 | codex | informe con las 6 medidas en Linux y macOS | abierto |
 | R-1 | Tests de `term-render` sin GPU: un dispositivo compartido y serializado | agente (claude) | `cargo test -p term-render` 5 veces en el sandbox de codex sin `SIGSEGV` | hecho (fd6f390) |
 | R-2 | `term-render`: la celda medida es más ancha que el avance de los glifos (texto espaciado en `term`) | agy | rejilla de prueba: ancho de celda = avance del glifo monoespaciado de la fuente; captura sin huecos | en curso (agy) |

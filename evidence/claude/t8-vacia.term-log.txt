@@ -1,0 +1,4 @@
+term: no module provides component "shell"
+term: frame 1 at 0.23s by app components_drawn 0
+term: frame 2 at 0.24s by platform components_drawn 0
+term: frame 3 at 0.26s by platform components_drawn 0
