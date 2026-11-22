@@ -40,3 +40,4 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 - 2026-11-22: T-1 integrado (causa del cuelgue: Command retenía el slave en el padre; 200/200 sin cuelgue, verificador). macOS sin probar.
 - 2026-11-22: T-7 integrado (subagente). Pendiente con T-8: prueba en vivo de termctl y exportar TERM_SOCKET a las shells.
 - 2026-11-22: T-5 integrado. NO VERIFICADO: teclear en vivo en la captura (inyectar teclas en el compositor está vedado) y teclas muertas; macOS sin probar.
+- 2026-11-22: contrato term-core ajustado: MouseKind::Wheel lleva unit (Lines/Pixels); ambigüedad detectada en la revisión de T-6.
