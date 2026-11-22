@@ -120,11 +120,12 @@ impl Vt {
         self.damaged = true;
     }
 
+    /// The caller sets `origin` and `cell` when integrating the grid.
     pub fn grid(&self, palette: &Palette) -> CellGrid {
         let content = self.term.renderable_content();
         let cells = content
             .display_iter
-            .map(|indexed| convert_cell(indexed.cell.clone(), palette))
+            .map(|indexed| convert_cell(indexed.cell, palette))
             .collect();
         CellGrid {
             origin: Point::default(),
@@ -173,7 +174,7 @@ impl Vt {
     }
 }
 
-fn convert_cell(source: alacritty_terminal::term::cell::Cell, palette: &Palette) -> Cell {
+fn convert_cell(source: &alacritty_terminal::term::cell::Cell, palette: &Palette) -> Cell {
     let flags = source.flags;
     let mut fg = resolve_color(source.fg, palette);
     let mut bg = resolve_color(source.bg, palette);
@@ -225,10 +226,35 @@ fn resolve_color(color: VtColor, palette: &Palette) -> Color {
         VtColor::Spec(rgb) => Color::rgb8(rgb.r, rgb.g, rgb.b),
         VtColor::Indexed(index) => indexed_color(index, palette),
         VtColor::Named(named) => match named {
+            NamedColor::Black => palette.ansi[0],
+            NamedColor::Red => palette.ansi[1],
+            NamedColor::Green => palette.ansi[2],
+            NamedColor::Yellow => palette.ansi[3],
+            NamedColor::Blue => palette.ansi[4],
+            NamedColor::Magenta => palette.ansi[5],
+            NamedColor::Cyan => palette.ansi[6],
+            NamedColor::White => palette.ansi[7],
+            NamedColor::BrightBlack => palette.ansi[8],
+            NamedColor::BrightRed => palette.ansi[9],
+            NamedColor::BrightGreen => palette.ansi[10],
+            NamedColor::BrightYellow => palette.ansi[11],
+            NamedColor::BrightBlue => palette.ansi[12],
+            NamedColor::BrightMagenta => palette.ansi[13],
+            NamedColor::BrightCyan => palette.ansi[14],
+            NamedColor::BrightWhite => palette.ansi[15],
             NamedColor::Foreground => palette.fg,
             NamedColor::Background => palette.bg,
             NamedColor::Cursor => palette.cursor,
-            _ => palette.ansi[named_index(named)],
+            NamedColor::DimBlack => palette.ansi[0].with_alpha(0.65),
+            NamedColor::DimRed => palette.ansi[1].with_alpha(0.65),
+            NamedColor::DimGreen => palette.ansi[2].with_alpha(0.65),
+            NamedColor::DimYellow => palette.ansi[3].with_alpha(0.65),
+            NamedColor::DimBlue => palette.ansi[4].with_alpha(0.65),
+            NamedColor::DimMagenta => palette.ansi[5].with_alpha(0.65),
+            NamedColor::DimCyan => palette.ansi[6].with_alpha(0.65),
+            NamedColor::DimWhite => palette.ansi[7].with_alpha(0.65),
+            NamedColor::BrightForeground => palette.fg,
+            NamedColor::DimForeground => palette.fg.with_alpha(0.65),
         },
     }
 }
@@ -254,26 +280,4 @@ fn indexed_color(index: u8, palette: &Palette) -> Color {
     }
     let gray = 8 + (index - 232) * 10;
     Color::rgb8(gray, gray, gray)
-}
-
-fn named_index(named: NamedColor) -> usize {
-    match named {
-        NamedColor::Black => 0,
-        NamedColor::Red => 1,
-        NamedColor::Green => 2,
-        NamedColor::Yellow => 3,
-        NamedColor::Blue => 4,
-        NamedColor::Magenta => 5,
-        NamedColor::Cyan => 6,
-        NamedColor::White => 7,
-        NamedColor::BrightBlack => 8,
-        NamedColor::BrightRed => 9,
-        NamedColor::BrightGreen => 10,
-        NamedColor::BrightYellow => 11,
-        NamedColor::BrightBlue => 12,
-        NamedColor::BrightMagenta => 13,
-        NamedColor::BrightCyan => 14,
-        NamedColor::BrightWhite => 15,
-        _ => 0,
-    }
 }
