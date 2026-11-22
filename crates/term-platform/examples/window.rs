@@ -143,14 +143,14 @@ fn main() {
         title,
         width: 600.0,
         height: 180.0,
-        opacity,
+        transparent: true,
         blur: true,
         decorations: Decorations::Minimal,
     };
     let app = Demo {
         opacity,
         renderer: None,
-        typed: String::from("hola IME"),
+        typed: String::new(),
         deadline: exit_ms.map(|ms| Instant::now() + Duration::from_millis(ms)),
     };
     run(opts, app).expect("window run");

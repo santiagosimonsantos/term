@@ -8,8 +8,12 @@ pub fn config_dir() -> PathBuf {
 }
 
 fn resolve_config_dir(xdg: Option<&OsStr>, home: Option<&OsStr>, is_macos: bool) -> PathBuf {
-    if let Some(dir) = xdg.filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir).join("term");
+    if let Some(dir) = xdg
+        .filter(|v| !v.is_empty())
+        .map(Path::new)
+        .filter(|p| p.is_absolute())
+    {
+        return dir.join("term");
     }
     let Some(home) = home.filter(|v| !v.is_empty()) else {
         return PathBuf::from(".config").join("term");
@@ -37,6 +41,16 @@ mod tests {
             false,
         );
         assert_eq!(p, PathBuf::from("/tmp/xdg/term"));
+    }
+
+    #[test]
+    fn ignores_relative_xdg_config_home() {
+        let p = resolve_config_dir(
+            Some(OsStr::new("relative/config")),
+            Some(OsStr::new("/home/u")),
+            false,
+        );
+        assert_eq!(p, PathBuf::from("/home/u/.config/term"));
     }
 
     #[test]

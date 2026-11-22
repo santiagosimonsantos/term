@@ -26,7 +26,7 @@ pub struct WindowOptions {
     pub title: String,
     pub width: f32,
     pub height: f32,
-    pub opacity: f32,
+    pub transparent: bool,
     pub blur: bool,
     pub decorations: Decorations,
 }
@@ -37,7 +37,7 @@ impl Default for WindowOptions {
             title: "term".into(),
             width: 960.0,
             height: 600.0,
-            opacity: 0.97,
+            transparent: true,
             blur: true,
             decorations: Decorations::Minimal,
         }
@@ -61,7 +61,7 @@ pub fn create_window(
     let mut attrs = WindowAttributes::default()
         .with_title(opts.title.clone())
         .with_inner_size(LogicalSize::new(opts.width, opts.height))
-        .with_transparent(true)
+        .with_transparent(opts.transparent)
         .with_blur(opts.blur)
         .with_decorations(opts.decorations != Decorations::None);
     attrs = apply_platform_decorations(attrs, opts.decorations);

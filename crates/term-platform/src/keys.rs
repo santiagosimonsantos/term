@@ -49,9 +49,10 @@ pub fn translate_key(
             repeat,
         }));
     }
+    let suppress_text =
+        (mods.contains(Mods::CTRL) && !mods.contains(Mods::ALT)) || mods.contains(Mods::SUPER);
     if pressed
-        && !mods.contains(Mods::CTRL)
-        && !mods.contains(Mods::SUPER)
+        && !suppress_text
         && let Some(t) = text
         && !t.is_empty()
         && !t.chars().all(char::is_control)
@@ -244,6 +245,29 @@ mod tests {
                 pressed: true,
                 repeat: true,
             })]
+        );
+    }
+
+    #[test]
+    fn ctrl_alt_altgr_emits_printable_text() {
+        let evs = translate_key(
+            &WinitKey::Character("2".into()),
+            ModifiersState::CONTROL | ModifiersState::ALT,
+            true,
+            false,
+            Some("@"),
+        );
+        assert_eq!(
+            evs,
+            vec![
+                Event::Key(KeyEvent {
+                    key: Key::Char('2'),
+                    mods: Mods::CTRL | Mods::ALT,
+                    pressed: true,
+                    repeat: false,
+                }),
+                Event::Text("@".into()),
+            ]
         );
     }
 
