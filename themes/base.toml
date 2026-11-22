@@ -1,0 +1,21 @@
+[terminal]
+background = "#101012"
+foreground = "#cccccc"
+cursor     = "#cccccc"
+selection  = "#30343f"
+ansi   = ["#181818", "#cc4444", "#44aa44", "#cc9933", "#4477cc", "#aa44aa", "#44aaaa", "#bbbbbb"]
+bright = ["#555555", "#ee6666", "#66cc66", "#eecc55", "#6699ee", "#cc66cc", "#66cccc", "#eeeeee"]
+
+[ui]
+bg      = "#101012"
+fg      = "#cccccc"
+surface = "#16161a"
+muted   = "#7a7f8a"
+accent  = "#7799cc"
+sidebar   = { bg = "#141417", fg = "#c0c0c0", opacity = 1.0 }
+statusbar = { bg = "#141417", fg = "#a8a8a8", opacity = 1.0 }
+border    = { focus = "#7799cc", idle = "#2a2a30" }
+tab       = { active = "#1e1e24", idle = "#141417", fg = "#7a7f8a", active_fg = "#d6d6d6" }
+
+[agents]
+state = { working = "#4477cc", waiting = "#cc9933", error = "#cc4444", done = "#44aa44" }

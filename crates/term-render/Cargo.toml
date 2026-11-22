@@ -1,0 +1,15 @@
+[package]
+name = "term-render"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+cosmic-text = "0.14"
+term-core = { path = "../term-core" }
+wgpu = "25"
+
+[dev-dependencies]
+png = "0.17"
+pollster = "0.4"
