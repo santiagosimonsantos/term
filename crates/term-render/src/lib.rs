@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::mem::size_of;
 use std::ops::Range;
 
-use atlas::GlyphAtlas;
+use atlas::{GlyphAtlas, InsertResult};
 use bytemuck::{Pod, Zeroable};
 use cosmic_text::CacheKey;
 use term_core::{CellAttrs, Color, Image, ImageId, Prim, Rect, Scene, Size};
@@ -100,6 +100,34 @@ impl Renderer {
         format: wgpu::TextureFormat,
         fonts: Fonts,
     ) -> Self {
+        let tex_bgl = create_tex_bgl(device);
+        let atlas = GlyphAtlas::new(device, &tex_bgl, format.is_srgb());
+        Self::init_with_atlas(device, queue, format, fonts, tex_bgl, atlas)
+    }
+
+    #[cfg(test)]
+    fn with_atlas_sizes(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        fonts: Fonts,
+        initial_size: u32,
+        max_size: u32,
+    ) -> Self {
+        let tex_bgl = create_tex_bgl(device);
+        let atlas =
+            GlyphAtlas::with_sizes(device, &tex_bgl, format.is_srgb(), initial_size, max_size);
+        Self::init_with_atlas(device, queue, format, fonts, tex_bgl, atlas)
+    }
+
+    fn init_with_atlas(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        fonts: Fonts,
+        tex_bgl: wgpu::BindGroupLayout,
+        atlas: GlyphAtlas,
+    ) -> Self {
         let surface_srgb = format.is_srgb();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("term_render_shaders"),
@@ -134,28 +162,6 @@ impl Renderer {
                 binding: 0,
                 resource: viewport_buf.as_entire_binding(),
             }],
-        });
-
-        let tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("tex_bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
         });
 
         let shape_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -280,7 +286,6 @@ impl Renderer {
             ..Default::default()
         });
 
-        let atlas = GlyphAtlas::new(device, &tex_bgl, surface_srgb);
         let text = TextEngine::new(&fonts);
 
         let shape_cap = 1024;
@@ -367,15 +372,21 @@ impl Renderer {
             }),
         );
 
-        self.shapes.clear();
-        self.glyphs.clear();
-        self.images.clear();
-        self.batches.clear();
-        self.clip_stack.clear();
-        self.clip_stack
-            .push(Rect::new(0.0, 0.0, size_px.0 as f32, size_px.1 as f32));
+        self.atlas.reset_if_needed(&self.device, &self.tex_bgl);
 
-        self.build_batches(scene, size_px, scale);
+        loop {
+            self.shapes.clear();
+            self.glyphs.clear();
+            self.images.clear();
+            self.batches.clear();
+            self.clip_stack.clear();
+            self.clip_stack
+                .push(Rect::new(0.0, 0.0, size_px.0 as f32, size_px.1 as f32));
+
+            if !self.build_batches(scene, size_px, scale) {
+                break;
+            }
+        }
 
         let frame = self.frame;
         self.image_cache
@@ -486,7 +497,7 @@ impl Renderer {
         }
     }
 
-    fn build_batches(&mut self, scene: &Scene, size_px: (u32, u32), scale: f32) {
+    fn build_batches(&mut self, scene: &Scene, size_px: (u32, u32), scale: f32) -> bool {
         for prim in &scene.prims {
             match prim {
                 Prim::PushClip(rect) => {
@@ -600,16 +611,25 @@ impl Renderer {
                     });
                     let base_x = (pos.x * scale).round() as i32;
                     let base_y = (pos.y * scale).round() as i32;
+                    let mut grew = false;
                     for g in &glyphs {
-                        self.emit_glyph(sc, g.cache_key, base_x + g.x, base_y + g.y, col);
+                        if self.emit_glyph(sc, g.cache_key, base_x + g.x, base_y + g.y, col) {
+                            grew = true;
+                            break;
+                        }
                     }
                     self.shaped_line = glyphs;
+                    if grew {
+                        return true;
+                    }
                 }
                 Prim::Grid(grid) => {
                     let Some(sc) = self.current_scissor(size_px) else {
                         continue;
                     };
-                    self.build_grid(sc, grid, scale);
+                    if self.build_grid(sc, grid, scale) {
+                        return true;
+                    }
                 }
                 Prim::Image {
                     rect,
@@ -637,9 +657,10 @@ impl Renderer {
                 }
             }
         }
+        false
     }
 
-    fn build_grid(&mut self, sc: Scissor, grid: &term_core::CellGrid, scale: f32) {
+    fn build_grid(&mut self, sc: Scissor, grid: &term_core::CellGrid, scale: f32) -> bool {
         let cell_w = grid.cell.w * scale;
         let cell_h = grid.cell.h * scale;
         let ox = grid.origin.x * scale;
@@ -647,7 +668,7 @@ impl Renderer {
         let cols = grid.cols as usize;
         let rows = grid.rows as usize;
         if cols == 0 || rows == 0 || cell_w <= 0.0 || cell_h <= 0.0 {
-            return;
+            return false;
         }
 
         for r in 0..rows {
@@ -741,7 +762,9 @@ impl Renderer {
                     let col = self.to_gpu_color(fg);
                     let gx = x.round() as i32 + s.x;
                     let gy = (y + s.baseline).round() as i32 + s.y;
-                    self.emit_glyph(sc, s.cache_key, gx, gy, col);
+                    if self.emit_glyph(sc, s.cache_key, gx, gy, col) {
+                        return true;
+                    }
                 }
             }
         }
@@ -778,6 +801,7 @@ impl Renderer {
                 }
             }
         }
+        false
     }
 
     fn push_rect_solid(&mut self, sc: Scissor, x: f32, y: f32, w: f32, h: f32, color: Color) {
@@ -802,19 +826,25 @@ impl Renderer {
         baseline_x: i32,
         baseline_y: i32,
         color: [f32; 4],
-    ) {
+    ) -> bool {
         let entry = match self.atlas.get(&cache_key) {
             Some(e) => e,
             None => {
                 let Some(bmp) = self.text.rasterize(cache_key) else {
-                    return;
+                    return false;
                 };
-                self.atlas
+                match self
+                    .atlas
                     .insert(&self.device, &self.queue, &self.tex_bgl, cache_key, &bmp)
+                {
+                    InsertResult::Ok(e) => e,
+                    InsertResult::Grew => return true,
+                    InsertResult::Skipped => return false,
+                }
             }
         };
         if entry.width == 0 || entry.height == 0 {
-            return;
+            return false;
         }
         let gx = (baseline_x + entry.left) as f32;
         let gy = (baseline_y - entry.top) as f32;
@@ -827,6 +857,7 @@ impl Renderer {
                 is_color: if entry.is_color { 1.0 } else { 0.0 },
             },
         );
+        false
     }
 
     fn push_shape(&mut self, sc: Scissor, inst: ShapeInstance) {
@@ -997,12 +1028,39 @@ fn create_pipeline(
     })
 }
 
+fn create_tex_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("tex_bgl"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    })
+}
+
 pub fn render_to_rgba(
     renderer: &mut Renderer,
     scene: &Scene,
     size_px: (u32, u32),
     scale: f32,
-) -> Vec<u8> {
+) -> Result<Vec<u8>, String> {
+    if size_px.0 == 0 || size_px.1 == 0 {
+        return Ok(Vec::new());
+    }
     let format = if renderer.surface_srgb {
         wgpu::TextureFormat::Rgba8UnormSrgb
     } else {
@@ -1011,8 +1069,8 @@ pub fn render_to_rgba(
     let tex = renderer.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("offscreen_target"),
         size: wgpu::Extent3d {
-            width: size_px.0.max(1),
-            height: size_px.1.max(1),
+            width: size_px.0,
+            height: size_px.1,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -1070,7 +1128,9 @@ pub fn render_to_rgba(
         let _ = tx.send(res);
     });
     let _ = renderer.device.poll(wgpu::PollType::Wait);
-    rx.recv().unwrap().unwrap();
+    rx.recv()
+        .map_err(|e| format!("readback channel: {e}"))?
+        .map_err(|e| format!("readback map: {e}"))?;
 
     let data = slice.get_mapped_range();
     let mut out = Vec::with_capacity((unpadded * size_px.1) as usize);
@@ -1080,5 +1140,124 @@ pub fn render_to_rgba(
     }
     drop(data);
     readback.unmap();
-    out
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use term_core::{Cell, CellGrid, Point, TextStyle, Weight};
+
+    fn test_fonts() -> Fonts {
+        Fonts::new("Liberation Mono", 14.0, 1.2)
+            .with_font_bytes(include_bytes!("../tests/fonts/LiberationMono-Regular.ttf").as_slice())
+    }
+
+    fn require_gpu_unit() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            compatible_surface: None,
+        }))
+        .or_else(|_| {
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                force_fallback_adapter: true,
+                compatible_surface: None,
+            }))
+        })
+        .ok();
+        let Some(adapter) = adapter else {
+            assert!(
+                std::env::var("TERM_RENDER_SKIP_GPU").as_deref() == Ok("1"),
+                "no wgpu adapter available (set TERM_RENDER_SKIP_GPU=1 to skip)"
+            );
+            return None;
+        };
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    }
+
+    #[test]
+    fn small_atlas_overflow_matches_large_atlas() {
+        let Some((device, queue)) = require_gpu_unit() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut small = Renderer::with_atlas_sizes(&device, &queue, format, test_fonts(), 64, 4096);
+        let mut large = Renderer::new(&device, &queue, format, test_fonts());
+        let cell = large.cell_size();
+
+        let mut cells = Vec::new();
+        for ch in '!'..='z' {
+            cells.push(Cell {
+                ch,
+                extra: "".into(),
+                fg: Color::rgb8(230, 230, 235),
+                bg: Color::rgb8(20, 22, 26),
+                attrs: CellAttrs::default(),
+            });
+        }
+        let cols = 15u16;
+        let rows = (cells.len() as u16).div_ceil(cols);
+        while cells.len() < cols as usize * rows as usize {
+            cells.push(Cell {
+                ch: ' ',
+                extra: "".into(),
+                fg: Color::rgb8(230, 230, 235),
+                bg: Color::rgb8(20, 22, 26),
+                attrs: CellAttrs::default(),
+            });
+        }
+
+        let mut scene = Scene::default();
+        scene.push(Prim::Grid(CellGrid {
+            origin: Point::new(8.0, 8.0),
+            cell,
+            cols,
+            rows,
+            cells,
+        }));
+        scene.text(
+            Point::new(8.0, 140.0),
+            "Overflow Re-Emit 0123456789",
+            TextStyle {
+                family: Some("Liberation Mono".into()),
+                size: 20.0,
+                weight: Weight::Regular,
+                italic: false,
+                color: Color::rgb8(245, 169, 127),
+            },
+        );
+
+        let rgba_small = render_to_rgba(&mut small, &scene, (320, 200), 1.0).unwrap();
+        let rgba_large = render_to_rgba(&mut large, &scene, (320, 200), 1.0).unwrap();
+        assert_eq!(rgba_small, rgba_large);
+    }
+
+    #[test]
+    fn oversized_glyph_is_skipped_without_panic() {
+        let Some((device, queue)) = require_gpu_unit() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut tiny = Renderer::with_atlas_sizes(&device, &queue, format, test_fonts(), 16, 16);
+
+        let mut scene = Scene::default();
+        scene.rect(Rect::new(0.0, 0.0, 100.0, 80.0), Color::rgb8(13, 13, 15));
+        scene.text(
+            Point::new(4.0, 4.0),
+            "W",
+            TextStyle {
+                family: Some("Liberation Mono".into()),
+                size: 48.0,
+                weight: Weight::Regular,
+                italic: false,
+                color: Color::rgb8(255, 255, 255),
+            },
+        );
+
+        let rgba = render_to_rgba(&mut tiny, &scene, (100, 80), 1.0).unwrap();
+        assert_eq!(rgba.len(), 100 * 80 * 4);
+    }
 }

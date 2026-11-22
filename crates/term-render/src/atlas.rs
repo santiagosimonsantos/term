@@ -21,6 +21,12 @@ pub(crate) struct AtlasEntry {
     pub is_color: bool,
 }
 
+pub(crate) enum InsertResult {
+    Ok(AtlasEntry),
+    Grew,
+    Skipped,
+}
+
 pub(crate) struct GlyphAtlas {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -28,6 +34,8 @@ pub(crate) struct GlyphAtlas {
     bind_group: wgpu::BindGroup,
     format: wgpu::TextureFormat,
     size: u32,
+    max_size: u32,
+    needs_reset: bool,
     cursor_x: u32,
     cursor_y: u32,
     row_h: u32,
@@ -36,7 +44,18 @@ pub(crate) struct GlyphAtlas {
 
 impl GlyphAtlas {
     pub fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, surface_srgb: bool) -> Self {
-        let size = 1024;
+        Self::with_sizes(device, layout, surface_srgb, 1024, 4096)
+    }
+
+    pub fn with_sizes(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        surface_srgb: bool,
+        initial_size: u32,
+        max_size: u32,
+    ) -> Self {
+        let size = initial_size.max(16);
+        let max_size = max_size.max(size);
         let format = if surface_srgb {
             wgpu::TextureFormat::Rgba8UnormSrgb
         } else {
@@ -57,6 +76,8 @@ impl GlyphAtlas {
             bind_group,
             format,
             size,
+            max_size,
+            needs_reset: false,
             cursor_x: 1,
             cursor_y: 1,
             row_h: 0,
@@ -72,6 +93,14 @@ impl GlyphAtlas {
         self.entries.get(key).copied()
     }
 
+    pub fn reset_if_needed(&mut self, device: &wgpu::Device, layout: &wgpu::BindGroupLayout) {
+        if !self.needs_reset {
+            return;
+        }
+        self.needs_reset = false;
+        self.recreate(device, layout);
+    }
+
     pub fn insert(
         &mut self,
         device: &wgpu::Device,
@@ -79,7 +108,7 @@ impl GlyphAtlas {
         layout: &wgpu::BindGroupLayout,
         key: CacheKey,
         bmp: &GlyphBitmap<'_>,
-    ) -> AtlasEntry {
+    ) -> InsertResult {
         if bmp.width == 0 || bmp.height == 0 {
             let entry = AtlasEntry {
                 uv: [0.0; 4],
@@ -90,18 +119,30 @@ impl GlyphAtlas {
                 is_color: bmp.is_color,
             };
             self.entries.insert(key, entry);
-            return entry;
+            return InsertResult::Ok(entry);
         }
 
-        let Some((x, y)) = self.alloc(bmp.width, bmp.height) else {
-            self.grow_or_reset(device, layout);
-            let (x, y) = self
-                .alloc(bmp.width, bmp.height)
-                .expect("glyph fits in atlas");
-            return self.write_entry(queue, key, x, y, bmp);
-        };
+        if bmp.width + 2 > self.max_size || bmp.height + 2 > self.max_size {
+            return InsertResult::Skipped;
+        }
 
-        self.write_entry(queue, key, x, y, bmp)
+        if let Some((x, y)) = self.alloc(bmp.width, bmp.height) {
+            return InsertResult::Ok(self.write_entry(queue, key, x, y, bmp));
+        }
+
+        if self.size < self.max_size {
+            while self.size < self.max_size
+                && (self.size * 2 < bmp.width + 2 || self.size * 2 < bmp.height + 2)
+            {
+                self.size = (self.size * 2).min(self.max_size);
+            }
+            self.size = (self.size * 2).min(self.max_size);
+            self.recreate(device, layout);
+            return InsertResult::Grew;
+        }
+
+        self.needs_reset = true;
+        InsertResult::Skipped
     }
 
     fn alloc(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
@@ -120,10 +161,7 @@ impl GlyphAtlas {
         Some(pos)
     }
 
-    fn grow_or_reset(&mut self, device: &wgpu::Device, layout: &wgpu::BindGroupLayout) {
-        if self.size < 4096 {
-            self.size *= 2;
-        }
+    fn recreate(&mut self, device: &wgpu::Device, layout: &wgpu::BindGroupLayout) {
         let (texture, view, bind_group) =
             create_atlas_texture(device, layout, &self.sampler, self.format, self.size);
         self.texture = texture;
