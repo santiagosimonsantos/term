@@ -9,7 +9,7 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 |---|---|---|---|---|
 | B-0 | Decisiones del usuario | claude | `HANDOFF.md` §Decisiones rellena | hecho (falta solo el nombre) |
 | B-1 | Proceso adaptado en código: `./bus ask` con worktree como directorio de trabajo (`--cwd`) y escritura de codex en `.agentbus/` del repo principal; arreglo de `ci.sh` (§13) | claude | `./bus ask codex --cwd ~/dev/terminal-wt/codex ...` crea un fichero en el worktree y contesta por el bus | hecho (df93087) |
-| B-2 | Workspace y contratos de `term-core` (§4, §5): `Module`, `Component`, `Scene` (con texto libre, esquinas redondeadas, imágenes, recorte), `Layout` (con capa superpuesta), ratón, `Registry`, comandos, eventos, tokens de tema | claude | `cargo doc -p term-core` y el usuario aprueba los contratos | abierto |
+| B-2 | Workspace y contratos de `term-core` (§4, §5): `Module`, `Component`, `Scene` (con texto libre, esquinas redondeadas, imágenes, recorte), `Layout` (con capa superpuesta), ratón, `Registry`, comandos, eventos, tokens de tema | claude | `cargo doc -p term-core` y el usuario aprueba los contratos | hecho (fa7b580) |
 | B-3 | Guardas de CI: `tools/deps-check` (§4), colores literales fuera de temas (§2.4), código de SO fuera de sus crates (§3) | codex | cada guarda falla con un caso de prueba que la viola y pasa en `main` | abierto |
 | B-4 | CI en verde en Linux y macOS | claude + usuario | `tools/ci.sh` da `ci: ok` en ambos | abierto |
 

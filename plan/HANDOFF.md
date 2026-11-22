@@ -27,6 +27,7 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 | Scripting | Lua opcional (`mod-script`) si no empeora los presupuestos |
 | Remoto Git | ninguno: ramas locales, el orquestador integra con `git merge --ff-only` en `main` |
 | Tope de uso | sin tope para codex y agy; claude mantiene la guardia de 5 h de la skill |
+| Contratos `term-core` | aprobados (2026-11-22): `serde_json` en el núcleo, tokens con respaldo a otro token, `cmd` = Super, módulos sin closures, `Stack` con `header` para las pestañas |
 | Forma de trabajo | plan escrito y aprobado antes de código; contratos de `term-core` revisados por el usuario |
 
 ## Estado
