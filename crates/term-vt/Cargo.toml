@@ -1,0 +1,9 @@
+[package]
+name = "term-vt"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+alacritty_terminal = "0.26"
+term-core = { path = "../term-core" }
