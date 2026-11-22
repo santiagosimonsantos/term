@@ -13,7 +13,7 @@ fn test_fonts() -> Fonts {
         .with_font_bytes(include_bytes!("fonts/LiberationMono-Italic.ttf").as_slice())
 }
 
-fn create_gpu() -> Option<(wgpu::Device, wgpu::Queue, String)> {
+fn require_gpu() -> Option<(wgpu::Device, wgpu::Queue, String)> {
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -27,7 +27,15 @@ fn create_gpu() -> Option<(wgpu::Device, wgpu::Queue, String)> {
             compatible_surface: None,
         }))
     })
-    .ok()?;
+    .ok();
+    let Some(adapter) = adapter else {
+        assert!(
+            std::env::var("TERM_RENDER_SKIP_GPU").as_deref() == Ok("1"),
+            "no wgpu adapter available (set TERM_RENDER_SKIP_GPU=1 to skip)"
+        );
+        eprintln!("SKIP: no wgpu adapter available (TERM_RENDER_SKIP_GPU=1)");
+        return None;
+    };
     let info = adapter.get_info();
     let (device, queue) =
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
@@ -97,7 +105,7 @@ fn build_test_scene(cell: term_core::Size) -> Scene {
                 color: c("#61afef"),
             }),
         });
-        s.clipped(Rect::new(24.0, 68.0, 160.0, 96.0), |s| {
+        s.clipped(Rect::new(24.0, 68.0, 102.0, 32.0), |s| {
             let mut cells = Vec::new();
             let text_row1: &[(char, CellAttrs, &str)] = &[
                 ('B', CellAttrs::BOLD, "#e06c75"),
@@ -150,9 +158,53 @@ fn build_test_scene(cell: term_core::Size) -> Scene {
                 cells,
             }));
         });
+        s.clipped(Rect::new(24.0, 118.0, 170.0, 38.0), |s| {
+            let mut full_cells = Vec::new();
+            let row: &[(char, CellAttrs, &str)] = &[
+                ('W', CellAttrs::WIDE, "#56b6c2"),
+                (' ', CellAttrs::WIDE_SPACER, "#56b6c2"),
+                ('!', CellAttrs::UNDERLINE, "#98c379"),
+                ('X', CellAttrs::STRIKE, "#c678dd"),
+                (' ', CellAttrs::default(), "#d6d6d6"),
+                ('D', CellAttrs::DIM, "#d6d6d6"),
+                ('i', CellAttrs::DIM, "#d6d6d6"),
+                ('m', CellAttrs::DIM, "#d6d6d6"),
+            ];
+            for &(ch, attrs, hex) in row {
+                full_cells.push(Cell {
+                    ch,
+                    extra: "".into(),
+                    fg: c(hex),
+                    bg: c("#111114"),
+                    attrs,
+                });
+            }
+            s.push(Prim::Grid(CellGrid {
+                origin: Point::new(28.0, 122.0),
+                cell,
+                cols: 8,
+                rows: 1,
+                cells: full_cells,
+            }));
+        });
         s.clipped(Rect::new(500.0, 500.0, 20.0, 20.0), |s| {
             s.rect(Rect::new(0.0, 0.0, 480.0, 320.0), c("#ff0000"));
         });
+    });
+
+    scene.clipped(Rect::new(260.0, 195.0, 115.0, 20.0), |s| {
+        s.rect(Rect::new(260.0, 195.0, 115.0, 20.0), c("#1c1c21"));
+        s.text(
+            Point::new(264.0, 196.0),
+            "Clipped Free Text",
+            TextStyle {
+                family: Some("Liberation Mono".into()),
+                size: 16.0,
+                weight: Weight::Bold,
+                italic: false,
+                color: c("#e5c07b"),
+            },
+        );
     });
 
     let mut rgba = Vec::with_capacity(16 * 16 * 4);
@@ -213,8 +265,7 @@ fn cell_size_is_positive_and_scales() {
 
 #[test]
 fn offscreen_scene_matches_reference_image() {
-    let Some((device, queue, adapter_name)) = create_gpu() else {
-        eprintln!("SKIP offscreen_scene_matches_reference_image: no wgpu adapter available");
+    let Some((device, queue, adapter_name)) = require_gpu() else {
         return;
     };
     eprintln!("adapter: {adapter_name}");
@@ -223,7 +274,7 @@ fn offscreen_scene_matches_reference_image() {
     let mut renderer = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb, fonts);
     let cell = renderer.cell_size();
     let scene = build_test_scene(cell);
-    let rgba = render_to_rgba(&mut renderer, &scene, (480, 320), 1.0);
+    let rgba = render_to_rgba(&mut renderer, &scene, (480, 320), 1.0).unwrap();
 
     let ref_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ref/scene.png");
     if std::env::var_os("UPDATE_REF").is_some() {
@@ -256,7 +307,7 @@ fn offscreen_scene_matches_reference_image() {
 
 #[test]
 fn opaque_text_over_translucent_background_and_image_cache() {
-    let Some((device, queue, _)) = create_gpu() else {
+    let Some((device, queue, _)) = require_gpu() else {
         return;
     };
     let mut renderer = Renderer::new(
@@ -286,9 +337,9 @@ fn opaque_text_over_translucent_background_and_image_cache() {
         opacity: 1.0,
     });
 
-    let rgba = render_to_rgba(&mut renderer, &scene, (200, 80), 1.0);
+    let rgba = render_to_rgba(&mut renderer, &scene, (200, 80), 1.0).unwrap();
     assert_eq!(renderer.cached_images(), 1);
-    let _ = render_to_rgba(&mut renderer, &scene, (200, 80), 1.0);
+    let _ = render_to_rgba(&mut renderer, &scene, (200, 80), 1.0).unwrap();
     assert_eq!(renderer.cached_images(), 1);
 
     let bg_pixel_alpha = rgba[(75 * 200 + 190) * 4 + 3];
@@ -309,7 +360,7 @@ fn opaque_text_over_translucent_background_and_image_cache() {
 
 #[test]
 fn hidpi_scale_doubles_rendered_region() {
-    let Some((device, queue, _)) = create_gpu() else {
+    let Some((device, queue, _)) = require_gpu() else {
         return;
     };
     let mut renderer = Renderer::new(
@@ -333,7 +384,7 @@ fn hidpi_scale_doubles_rendered_region() {
         },
     );
 
-    let rgba = render_to_rgba(&mut renderer, &scene, (120, 100), 2.0);
+    let rgba = render_to_rgba(&mut renderer, &scene, (120, 100), 2.0).unwrap();
     let inside_a = rgba[(75 * 120 + 95) * 4 + 3];
     let outside_a = rgba[(85 * 120 + 105) * 4 + 3];
     assert_eq!(inside_a, 255);
