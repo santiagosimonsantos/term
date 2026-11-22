@@ -1,6 +1,6 @@
 #!/bin/sh
 # Buzón entre puestos por la rama orq-bus de origin: orq-msg-git.sh send <para> <de> <texto…> | recv <yo> | peek <yo> | watch <yo>
-D=${ORQ_BUS_GIT:-$HOME/.orq-bus-git-agent-terminal}
+D=${ORQ_BUS_GIT:-$HOME/.orq-bus-git-terminal}
 R=${ORQ_BUS_REMOTE:-$(git -C "$(dirname "$0")/.." remote get-url origin)}
 S=$(dirname "$0")/orq-msg.sh
 g() { git -C "$D" "$@"; }

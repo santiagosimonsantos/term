@@ -15,7 +15,7 @@ failed=""
 step() { summary="$summary$(printf '%-8s %-6s %4ss  %s' "$1" "$2" "$3" "$4")
 "; [ "$2" = ok ] || { fail=1; failed="$failed $1"; }; }
 
-[ -f Cargo.toml ] || { echo "ci: no Cargo.toml yet (B-1)"; exit 2; }
+[ -f Cargo.toml ] || { echo "ci: no Cargo.toml yet (B-2)"; exit 2; }
 
 ratchet() {
     [ -f $BASE ] || touch $BASE
@@ -55,7 +55,7 @@ for l in open(sys.argv[1]):
     d = m.get("message") if m.get("reason") == "compiler-message" else None
     if not d or d["level"] != "warning" or not d.get("code"):
         continue
-    sp = next(s for s in d["spans"] if s["is_primary"])
+    sp = next((s for s in d["spans"] if s["is_primary"]), {"file_name": "-", "line_start": 0, "column_start": 0})
     seen.add((d["code"]["code"], sp["file_name"], sp["line_start"], sp["column_start"]))
 for k in sorted(seen):
     print("%s %s:%d:%d" % k)

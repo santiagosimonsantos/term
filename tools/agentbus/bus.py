@@ -11,7 +11,7 @@ Almacenamiento (en <raiz>/.agentbus/):
 Uso rápido:
   bus send --from claude --to codex "texto"      # deja un mensaje
   bus inbox codex                                # lee no leídos (avanza cursor)
-  bus ask codex "texto"                          # envía y despierta a codex; imprime su respuesta
+  bus ask codex [--cwd WT] "texto"               # envía y despierta a codex (en su worktree); imprime su respuesta
   bus log [-n 20] [--thread T]                   # historial
   bus status | bus reset <agente>
 """
@@ -158,10 +158,11 @@ def fmt(m: dict) -> str:
 
 
 # ---------------------------------------------------------------- wake agents
-def build_prompt(agent: str, msgs: list[dict], reply_to: dict) -> str:
+def build_prompt(agent: str, msgs: list[dict], reply_to: dict, cwd: Path) -> str:
     inbox = "\n".join(fmt(m) for m in msgs)
+    where = "" if cwd == ROOT else f"\nTu directorio de trabajo es el worktree {cwd}: trabaja y commitea ahí, no en {ROOT}."
     return f"""[AGENTBUS] Eres el agente "{agent}" de un equipo multiagente que construye una terminal en Rust
-en {ROOT}. Miembros: claude (orquestador), codex, agy. Lee AGENTS.md para el protocolo y las reglas del proyecto.
+en {ROOT}. Miembros: claude (orquestador), codex, agy. Lee AGENTS.md para el protocolo y las reglas del proyecto.{where}
 
 Mensajes nuevos para ti:
 
@@ -175,10 +176,15 @@ Instrucciones:
 """
 
 
-def run_agent(agent: str, prompt: str) -> tuple[str, str | None, Path]:
+def session_key(agent: str, cwd: Path) -> str:
+    return agent if cwd == ROOT else f"{agent}@{cwd}"
+
+
+def run_agent(agent: str, prompt: str, cwd: Path) -> tuple[str, str | None, Path]:
     conf = load_json(CONF, DEFAULT_CONFIG).get(agent, DEFAULT_CONFIG[agent])
     sessions = load_json(SESS, {})
-    sid = sessions.get(agent)
+    sid = sessions.get(session_key(agent, cwd))
+    extra = [] if cwd == ROOT else [str(BUS), str(ROOT / ".git")]
     timeout = conf.get("timeout", 1800)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     log = RUNS / f"{stamp}-{agent}-{uuid.uuid4().hex[:6]}.log"
@@ -187,9 +193,10 @@ def run_agent(agent: str, prompt: str) -> tuple[str, str | None, Path]:
 
     if agent == "codex":
         # solo flags válidos tanto para `exec` como para `exec resume` (-c, -m, --skip-git-repo-check...)
-        cmd = ["codex", "exec", *(["resume", sid] if sid else []), "--json", *conf.get("args", []), "-"]
+        roots = ["-c", f"sandbox_workspace_write.writable_roots={json.dumps(extra)}"] if extra else []
+        cmd = ["codex", "exec", *(["resume", sid] if sid else []), "--json", *conf.get("args", []), *roots, "-"]
         p = subprocess.run(cmd, input=prompt, capture_output=True, text=True,
-                           cwd=ROOT, env=env, timeout=timeout)
+                           cwd=cwd, env=env, timeout=timeout)
         log.write_text(f"$ {' '.join(cmd)}\n\n{p.stdout}\n--- stderr ---\n{p.stderr}")
         text, new_sid = [], sid
         for line in p.stdout.splitlines():
@@ -209,9 +216,11 @@ def run_agent(agent: str, prompt: str) -> tuple[str, str | None, Path]:
 
     if agent == "agy":
         cmd = ["agy", "-p", prompt, "--output-format", "json", *conf.get("args", [])]
+        for d in extra:
+            cmd += ["--add-dir", d]
         if sid:
             cmd += ["--conversation", sid]
-        p = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT, env=env, timeout=timeout)
+        p = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, env=env, timeout=timeout)
         log.write_text(f"$ agy -p <prompt> {' '.join(cmd[3:])}\n\n{p.stdout}\n--- stderr ---\n{p.stderr}")
         try:
             data = json.loads(p.stdout.strip().splitlines()[-1])
@@ -224,18 +233,18 @@ def run_agent(agent: str, prompt: str) -> tuple[str, str | None, Path]:
     raise ValueError(f"no sé despertar a {agent}")
 
 
-def wake(agent: str, reply_to: dict) -> dict:
+def wake(agent: str, reply_to: dict, cwd: Path = ROOT) -> dict:
     depth = int(os.environ.get("AGENTBUS_DEPTH", "0"))
     if depth >= MAX_DEPTH:
         raise RuntimeError(f"profundidad máxima de anidamiento ({MAX_DEPTH}) alcanzada; usa `bus send` en su lugar")
     msgs = unread(agent)
     if not msgs:
         msgs = [reply_to]
-    reply, sid, log = run_agent(agent, build_prompt(agent, msgs, reply_to))
+    reply, sid, log = run_agent(agent, build_prompt(agent, msgs, reply_to, cwd), cwd)
     with locked():
         sessions = load_json(SESS, {})
         if sid:
-            sessions[agent] = sid
+            sessions[session_key(agent, cwd)] = sid
             save_json(SESS, sessions)
         set_cursor(agent, max(m["id"] for m in msgs))
     return post(agent, reply_to["from"], reply or "(sin respuesta)", thread=reply_to["thread"],
@@ -249,6 +258,15 @@ def body_arg(parts: list[str]) -> str:
     if not sys.stdin.isatty():
         return sys.stdin.read()
     sys.exit("falta el texto del mensaje (argumento o stdin)")
+
+
+def workdir(path: str | None) -> Path:
+    if not path:
+        return ROOT
+    d = Path(path).expanduser().resolve()
+    if not d.is_dir():
+        sys.exit(f"bus: --cwd no existe: {d}")
+    return d
 
 
 def default_from() -> str:
@@ -272,10 +290,12 @@ def main() -> None:
     a.add_argument("--from", dest="frm", default=None, choices=AGENTS)
     a.add_argument("--thread")
     a.add_argument("--type", default="task", choices=("msg", "task", "question", "review"))
+    a.add_argument("--cwd", help="directorio de trabajo del agente (su worktree); por defecto la raíz")
     a.add_argument("text", nargs="*")
 
     w = sub.add_parser("wake", help="despertar a un agente con su bandeja pendiente, sin mensaje nuevo")
     w.add_argument("agent", choices=("codex", "agy"))
+    w.add_argument("--cwd", help="directorio de trabajo del agente (su worktree); por defecto la raíz")
 
     i = sub.add_parser("inbox", help="mensajes no leídos")
     i.add_argument("agent", choices=AGENTS)
@@ -300,7 +320,7 @@ def main() -> None:
     elif args.cmd == "ask":
         m = post(args.frm or default_from(), args.agent, body_arg(args.text), args.thread, args.type)
         print(f"enviado #{m['id']} -> {args.agent}; esperando respuesta...", file=sys.stderr)
-        r = wake(args.agent, m)
+        r = wake(args.agent, m, workdir(args.cwd))
         print(fmt(r), end="")
         print(f"(log: {r['log']})", file=sys.stderr)
 
@@ -308,7 +328,7 @@ def main() -> None:
         pending = unread(args.agent)
         if not pending:
             sys.exit(f"{args.agent} no tiene mensajes pendientes")
-        r = wake(args.agent, pending[-1])
+        r = wake(args.agent, pending[-1], workdir(args.cwd))
         print(fmt(r), end="")
 
     elif args.cmd == "inbox":
@@ -335,11 +355,15 @@ def main() -> None:
         print(f"raíz: {ROOT}")
         for ag in AGENTS:
             print(f"  {ag:7} sesión={sessions.get(ag, '-'):38} pendientes={len(unread(ag))}")
+        for k, v in sessions.items():
+            if "@" in k:
+                print(f"  {k}: {v}")
 
     elif args.cmd == "reset":
         with locked():
             sessions = load_json(SESS, {})
-            sessions.pop(args.agent, None)
+            for k in [k for k in sessions if k == args.agent or k.startswith(args.agent + "@")]:
+                sessions.pop(k)
             save_json(SESS, sessions)
         print(f"sesión de {args.agent} olvidada")
 

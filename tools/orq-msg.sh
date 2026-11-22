@@ -1,6 +1,6 @@
 #!/bin/sh
 # Buzón entre orquestadores del mismo puesto: orq-msg.sh send <para> <de> <texto…> | recv <yo> | peek <yo> | watch <yo>
-B=${ORQ_BUS:-$HOME/.orq-bus-agent-terminal}
+B=${ORQ_BUS:-$HOME/.orq-bus-terminal}
 case "$1" in
   send)
     to=$2 from=$3; shift 3
