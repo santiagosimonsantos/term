@@ -181,5 +181,14 @@ term-pty = { path = "../term-pty" }
 term-vt = { path = "../term-vt" }
 EOF
 expect_success "$tmp/deps-shell.out" env DEPS_CHECK_ROOT="$deps_root" "$root/tools/deps-check"
+cat > "$deps_root/crates/consumer/Cargo.toml" <<'EOF'
+[package]
+name = "consumer"
+version = "0.1.0"
+edition = "2024"
+[dev-dependencies]
+mod-other = { path = "../mod-other" }
+EOF
+expect_success "$tmp/deps-dev.out" env DEPS_CHECK_ROOT="$deps_root" "$root/tools/deps-check"
 
 echo "guardas: casos negativos y positivos ok"

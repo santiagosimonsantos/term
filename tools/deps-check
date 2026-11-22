@@ -40,6 +40,7 @@ def line_for(path, name):
 
 for package in packages:
     name = package["name"]
+    package["dependencies"] = [d for d in package["dependencies"] if d.get("kind") != "dev"]
     deps = {d["name"] for d in package["dependencies"] if d["name"] in workspace}
     role = "mod-*" if name.startswith("mod-") else name
     allowed = rules.get(name, rules.get(role))
