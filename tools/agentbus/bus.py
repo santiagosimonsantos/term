@@ -180,11 +180,22 @@ def session_key(agent: str, cwd: Path) -> str:
     return agent if cwd == ROOT else f"{agent}@{cwd}"
 
 
+def git_dirs(cwd: Path) -> list[str]:
+    # codex protects .git even under writable_roots: open only what a worktree commit writes
+    out = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--absolute-git-dir", "--git-common-dir"],
+                         capture_output=True, text=True)
+    if out.returncode != 0:
+        return []
+    gd, common = out.stdout.split()
+    common = (cwd / common).resolve()
+    return [gd, *(str(common / d) for d in ("objects", "refs", "logs"))]
+
+
 def run_agent(agent: str, prompt: str, cwd: Path) -> tuple[str, str | None, Path]:
     conf = load_json(CONF, DEFAULT_CONFIG).get(agent, DEFAULT_CONFIG[agent])
     sessions = load_json(SESS, {})
     sid = sessions.get(session_key(agent, cwd))
-    extra = [] if cwd == ROOT else [str(BUS), str(ROOT / ".git")]
+    extra = [] if cwd == ROOT else [str(BUS), *git_dirs(cwd)]
     timeout = conf.get("timeout", 1800)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     log = RUNS / f"{stamp}-{agent}-{uuid.uuid4().hex[:6]}.log"

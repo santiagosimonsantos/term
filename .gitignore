@@ -4,3 +4,4 @@ NOTAS.md
 releases/
 /target/
 target/
+__pycache__/
