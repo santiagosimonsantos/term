@@ -17,6 +17,7 @@
 - Nada de mandar teclas, matar procesos ni borrar worktrees fuera de lo que lanzó tu propia prueba. Procesos: solo por PID.
 - Ninguna llamada espera más de 4 min: lo largo con `run_in_background`; esperas con `until <condición>; do sleep 2; done`, nunca `pgrep -f`.
 - Sin `git stash`.
+- Ventanas gráficas (ejemplos, `term`, visores): siempre con `tools/gui.sh <comando>`, que las manda al espacio 5 de Hyprland, y con `timeout`. Nunca mandes teclas ni pulsaciones a ninguna ventana (`hyprctl` dispatch de teclas, `wtype`, `ydotool`).
 - codex no tiene red en su sandbox: si añades una dependencia nueva, escribe el `Cargo.toml` y pide `cargo fetch` al orquestador por el bus (`--type question`); no te quedes bloqueado.
 
 ## Antes del PR
