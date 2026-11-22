@@ -36,3 +36,4 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
   copiado en `.claude/`, `plan/`, `tools/` y adaptado en documentos; falta lo de código (B-1). Ola 0 sin empezar.
 - 2026-11-22: ola 0 integrada salvo B-4 (CI en macOS, usuario). Contratos aprobados. Ola 1 tanda 1a lanzada (T-1 codex, T-3 agy).
 - 2026-11-22: T-3 integrado. Pendiente: medir recarga de config en macOS; el test de 100 ms reintenta la escritura (aceptado).
+- 2026-11-22: T-4 integrado; frame_bench release 0,2 ms/fotograma (RTX 4070 Ti SUPER, Vulkan, agy). macOS sin medir.
