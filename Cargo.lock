@@ -780,6 +780,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mod-shell"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "term-core",
+ "term-pty",
+ "term-vt",
+]
+
+[[package]]
 name = "naga"
 version = "25.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
