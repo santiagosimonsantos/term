@@ -17,7 +17,7 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 
 | Id | Qué | Dueño | Criterio observable | Estado |
 |---|---|---|---|---|
-| T-1 | `term-pty`: lanzar shell, leer/escribir, redimensionar (unix) | codex | test que lanza `sh -c 'echo hola'` y lee `hola`; resize cambia `stty size` | en curso (codex) |
+| T-1 | `term-pty`: lanzar shell, leer/escribir, redimensionar (unix) | codex | test que lanza `sh -c 'echo hola'` y lee `hola`; resize cambia `stty size` | hecho |
 | T-2 | `term-vt`: bytes → rejilla sobre `alacritty_terminal` | codex | tests de reproducción: secuencias grabadas → rejilla esperada | abierto |
 | T-3 | `term-config`: config + temas con herencia, valores por defecto, recarga en caliente, errores sin caerse | agy | test de herencia y de tema incompleto; recarga < 100 ms medida | en curso (agy) |
 | T-4 | `term-render`: `Scene` → píxeles con `wgpu`, atlas de glifos (`cosmic-text`), rectángulos | agy | captura fuera de pantalla comparada con imagen de referencia | abierto |
