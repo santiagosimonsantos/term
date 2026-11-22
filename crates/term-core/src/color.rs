@@ -35,6 +35,17 @@ impl Color {
         })
     }
 
+    /// For computed colors (xterm 256 palette, true color from the PTY), never for literals.
+    pub fn rgb8(r: u8, g: u8, b: u8) -> Color {
+        let f = |v: u8| v as f32 / 255.0;
+        Color {
+            r: f(r),
+            g: f(g),
+            b: f(b),
+            a: 1.0,
+        }
+    }
+
     pub fn with_alpha(self, a: f32) -> Color {
         Color { a, ..self }
     }
@@ -51,5 +62,6 @@ mod tests {
         assert!(Color::from_hex("fff").is_none());
         assert!(Color::from_hex("#ggg").is_none());
         assert!(Color::from_hex("#ffff").is_none());
+        assert_eq!(Color::rgb8(255, 0, 17), Color::from_hex("#ff0011").unwrap());
     }
 }
