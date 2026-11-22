@@ -1,7 +1,0 @@
-term: theme lacks tokens: terminal.ansi, terminal.bright
-term: frame 1 at 0.20s by app components_drawn 1
-term: frame 2 at 0.21s by platform components_drawn 2
-term: frame 3 at 1.12s by platform components_drawn 2
-term: theme lacks tokens: terminal.ansi, terminal.bright
-term: frame 4 at 16.04s by app components_drawn 3
-term: frame 5 at 16.04s by app components_drawn 4
