@@ -10,3 +10,6 @@ pollster = "0.4"
 term-core = { path = "../term-core" }
 wgpu = "25"
 winit = "0.30"
+
+[dev-dependencies]
+term-render = { path = "../term-render" }
