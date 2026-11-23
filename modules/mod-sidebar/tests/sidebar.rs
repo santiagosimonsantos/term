@@ -325,3 +325,75 @@ fn hundred_panes_scroll_with_wheel_and_click_hits_scrolled_item() {
             .any(|p| matches!(p, Prim::Text { text, .. } if text == "pane-001"))
     );
 }
+
+#[test]
+fn identical_layout_changed_keeps_damaged_false_after_draw() {
+    let (mut comp, _, theme) = setup();
+    let payload = json!({
+        "tabs": [
+            {
+                "active": true,
+                "title": "main",
+                "panes": [
+                    { "slot": 1, "kind": "shell", "title": "zsh", "focused": true }
+                ]
+            }
+        ],
+        "zones": [{ "name": "sidebar", "visible": true }]
+    });
+    send_layout(comp.as_mut(), payload.clone());
+
+    let mut scene = Scene::default();
+    comp.draw(Rect::new(0.0, 0.0, 220.0, 200.0), &mut scene, &theme);
+    assert!(!comp.damaged());
+
+    send_layout(comp.as_mut(), payload);
+    assert!(!comp.damaged());
+}
+
+#[test]
+fn clicking_inactive_tab_header_emits_tab_select() {
+    let (mut comp, _, theme) = setup();
+    let area = Rect::new(8.0, 8.0, 220.0, 300.0);
+    send_layout(
+        comp.as_mut(),
+        json!({
+            "tabs": [
+                {
+                    "active": true,
+                    "title": "first",
+                    "panes": [
+                        { "slot": 10, "kind": "shell", "title": "main", "focused": true }
+                    ]
+                },
+                {
+                    "active": false,
+                    "title": "second",
+                    "panes": [
+                        { "slot": 21, "kind": "shell", "title": "logs", "focused": false }
+                    ]
+                }
+            ],
+            "zones": []
+        }),
+    );
+
+    let mut scene = Scene::default();
+    comp.draw(area, &mut scene, &theme);
+
+    let pos_second = scene
+        .prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Text { pos, text, .. } if text == "2 · second" => {
+                Some(Point::new(pos.x - area.x + 4.0, pos.y - area.y + 4.0))
+            }
+            _ => None,
+        })
+        .expect("inactive tab header visible");
+
+    assert_eq!(
+        click_at(comp.as_mut(), pos_second),
+        vec![Command::parse("tab.select 2").unwrap()]
+    );
+}
