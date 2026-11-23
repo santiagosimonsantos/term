@@ -14,7 +14,7 @@ install -m 755 target/release/term target/release/termctl ~/.local/bin/
 ```
 
 - `term`: la terminal. `termctl`: la maneja desde fuera (otra terminal, scripts, agentes).
-- Cada módulo es una feature de cargo y todos van por defecto (`mod-shell`, `tabs`, `sidebar`, `statusbar`, `agents`, `usage`, `inbox`). Sin alguno: `cargo build --release -p term-app --no-default-features --features mod-shell,tabs`.
+- Cada módulo es una feature de cargo y todos van por defecto (`mod-shell`, `tabs`, `sidebar`, `statusbar`, `agents`, `usage`, `inbox`, `video`). Sin alguno: `cargo build --release -p term-app --no-default-features --features mod-shell,tabs`.
 - Entrada en el lanzador de apps (Linux): `~/.local/share/applications/term.desktop` con `Exec=$HOME/.local/bin/term`.
 - Comprobar el código: `tools/ci.sh` (formato, clippy, tests y guardas de arquitectura).
 
@@ -55,6 +55,9 @@ accounts = { main = "~/.claude" }                         # cuentas para agents.
 [modules.inbox]
 bus = "~/dev/terminal/.agentbus"                          # bus de agentes a vigilar
 orq = "<ruta del buzón de tools/orq-msg.sh>"              # opcional
+
+[modules.video]
+enabled = false                                           # true activa cast.open (.cast v2/v3)
 ```
 
 Temas: `themes/*.toml` con tokens semánticos (`terminal.*`, `ui.*`, `agents.state.*`…); un tema puede heredar de otro con `extends = "base"`.
@@ -130,6 +133,7 @@ Con varias terminales abiertas, `--socket <ruta>` o `TERM_SOCKET` eligen cuál (
 | Ventana y tema | `layout.toggle <zona>`, `layout.overlay <componente>`, `theme.set <nombre>`, `window.opacity <0..1>`, `font.size <n\|+n\|-n\|reset>` (6–72, no se guarda en la config), `app.notify <título> [texto]` |
 | Shell | `shell.new`, `shell.copy`, `shell.paste`, `shell.scroll <n\|top\|bottom>`, `shell.send [--submit] <panel> <texto>` |
 | Agentes | `agents.next-waiting`, `agents.reply <panel\|all> <texto>`, `agents.launch <cuenta> <repo> <rama>`, `agents.resume <cuenta> [<repo>]` |
+| Grabaciones | `cast.open <fichero>` (requiere `[modules.video] enabled = true`; `space` pausa/sigue, `←`/`→` ±5 s, `+`/`-` velocidad 0,25×–4×) |
 
 ## Herramientas del repo
 
