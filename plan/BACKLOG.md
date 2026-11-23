@@ -29,6 +29,9 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 | R-1 | Tests de `term-render` sin GPU: un dispositivo compartido y serializado | agente (claude) | `cargo test -p term-render` 5 veces en el sandbox de codex sin `SIGSEGV` | hecho (fd6f390) |
 | R-2 | `term-render`: la celda medida es más ancha que el avance de los glifos (texto espaciado en `term`) | agy | rejilla de prueba: ancho de celda = avance del glifo monoespaciado de la fuente; captura sin huecos | hecho (607d5f1; evidence/claude/r2-vim.png) |
 | R-3 | `mod-shell`: la PTY nace con 80x24 y los programas que leen el tamaño al arrancar lo ven mal | codex | el primer `stty size` dentro del panel ya da el tamaño del área | hecho (979b182) |
+| P-1 | Arranque < 50 ms (§9): perfilar desde `main` hasta el primer fotograma (wgpu, fuentes, PTY) y recortar | sin asignar | `tools/bench/run.sh` da < 50 ms en Linux (hoy 180 ms, `evidence/codex/bench/2026-11-23-linux.md`) | abierto |
+| P-2 | `termctl` rápido para poder medir el retardo (hoy `termctl list` tarda 88 ms) | sin asignar | base `termctl list` < 5 ms en el informe del banco y fila de retardo con cifra útil | abierto |
+| P-3 | Perfil release con `strip` (y `lto` si no alarga demasiado el CI) | sin asignar | binario con todos los módulos < 15 MB en el informe (hoy 16,68 MiB sin strip) | abierto |
 
 ## Ola 2: disposición y barras
 

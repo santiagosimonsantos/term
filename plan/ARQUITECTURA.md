@@ -201,7 +201,7 @@ state = { working = "#61afef", waiting = "#e5c07b", error = "#e06c75", done = "#
 |---|---|
 | Arranque hasta el primer fotograma | < 50 ms |
 | CPU en reposo | 0 % (sin repintados) |
-| Memoria con un panel | < 60 MB |
+| Memoria con un panel | < 60 MB de memoria propia (anónima: `smaps_rollup` en Linux); la RSS total, con librerías y driver de GPU, se informa aparte |
 | Retardo tecla → píxel | < 10 ms (medido con banco propio) |
 | `cat` de 100 MB | no más lento que Alacritty en la misma máquina |
 | Binario con todos los módulos | < 15 MB |
