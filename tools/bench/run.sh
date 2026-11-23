@@ -421,7 +421,7 @@ Configuración y estado: directorios temporales XDG; panel central shell. Ventan
 | Arranque hasta primer fotograma | < 50 ms | ${FIRST_FRAME_MS} ms (resolución 10 ms) | Desde Instant::now() al inicio de main hasta el log posterior a render_frame | $SHA | $MACHINE |
 | CPU en reposo | 0 % | ${CPU_IDLE} %; frames ${FRAMES_BEFORE}→${FRAMES_AFTER} durante ${IDLE_SECONDS} s | CPU del proceso durante intervalo tras ${WARMUP_SECONDS} s de calentamiento; ps /proc | $SHA | $MACHINE |
 | Memoria con un panel | < 60 MB | ${RSS_MIB} MiB RSS; ${ANON_RESULT} | ps -o rss tras primer frame y calentamiento; smaps_rollup en Linux | $SHA | $MACHINE |
-| Retardo tecla→píxel | < 10 ms | ${LATENCY_RESULT} | termctl list para base; termctl run window.opacity hasta siguiente frame. Cota superior de un proxy IPC→render: incluye arranque de termctl y sondeo de frames cada 10 ms; no es tecla física | $SHA | $MACHINE |
+| Retardo tecla→píxel | < 10 ms | ${LATENCY_RESULT} | termctl list para base; termctl run window.opacity hasta siguiente frame. Cota superior de un proxy IPC→render: incluye arranque de termctl y sondeo de frames cada 1 ms, que añade ≤1 ms; no es tecla física | $SHA | $MACHINE |
 | cat de 100 MB | no más lento que Alacritty | ${CAT_RESULT} | cat de ${CAT_BYTES} bytes ASCII por PTY; tiempo de escritura/completado medido con CLOCK_MONOTONIC dentro del hijo | $SHA | $MACHINE |
 | Binario con todos los módulos | < 15 MB | ${BIN_MIB} MiB (${BIN_BYTES} bytes) | cargo build -p term-app -p termctl --release --all-features; stat target/release/term; compilado sin strip | $SHA | $MACHINE |
 
