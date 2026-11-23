@@ -22,8 +22,8 @@ mod-sidebar = { path = "../../modules/mod-sidebar", optional = true }
 mod-statusbar = { path = "../../modules/mod-statusbar", optional = true }
 
 [features]
-default = ["mod-shell", "mod-tabs", "sidebar", "statusbar"]
+default = ["mod-shell", "tabs", "sidebar", "statusbar"]
 mod-shell = ["dep:mod-shell"]
-mod-tabs = ["dep:mod-tabs"]
+tabs = ["dep:mod-tabs"]
 sidebar = ["dep:mod-sidebar"]
 statusbar = ["dep:mod-statusbar"]

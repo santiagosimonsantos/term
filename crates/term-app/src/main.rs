@@ -15,7 +15,7 @@ use term_render::{Fonts, Renderer};
 
 fn modules() -> Vec<Box<dyn Module>> {
     vec![
-        #[cfg(feature = "mod-tabs")]
+        #[cfg(feature = "tabs")]
         Box::new(mod_tabs::TabsModule),
         #[cfg(feature = "mod-shell")]
         Box::new(mod_shell::ShellModule::default()),
