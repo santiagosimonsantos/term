@@ -223,11 +223,18 @@ fn handle(line: &str, specs: &[CommandSpec], requests: &Sender<Request>, waker: 
     if name == "commands.list" {
         let list: Vec<Value> = specs
             .iter()
-            .map(|s| json!({"name": s.name, "help": s.help}))
+            .map(|s| {
+                let display = if s.name.ends_with('.') {
+                    format!("{}*", s.name)
+                } else {
+                    s.name.to_owned()
+                };
+                json!({"name": display, "help": s.help})
+            })
             .collect();
         return with_id(id, json!({"ok": true, "commands": list}));
     }
-    if !specs.iter().any(|s| s.name == name) {
+    if !specs.iter().any(|s| spec_matches(s.name, name)) {
         return fail(id, &format!("unknown command: {name}"));
     }
     let mut args = Vec::new();
@@ -256,6 +263,18 @@ fn handle(line: &str, specs: &[CommandSpec], requests: &Sender<Request>, waker: 
         Ok(Ok(())) => with_id(id, json!({"ok": true})),
         Ok(Err(e)) => fail(id, &e),
         Err(_) => fail(id, "no answer from terminal"),
+    }
+}
+
+fn spec_matches(spec: &str, name: &str) -> bool {
+    if let Some(prefix) = spec
+        .strip_suffix('*')
+        .filter(|p| !p.is_empty())
+        .or_else(|| spec.ends_with('.').then_some(spec))
+    {
+        name.len() > prefix.len() && name.starts_with(prefix)
+    } else {
+        spec == name
     }
 }
 
@@ -438,6 +457,48 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let server = Server::start_with(dir, specs(), tx, Waker::new(|| {}), limits).unwrap();
         (server, rx)
+    }
+
+    #[test]
+    fn prefix_specs_accept_matching_commands_and_reject_empty_action() {
+        let dir = tmp("prefix");
+        let specs = vec![
+            CommandSpec {
+                name: "lua.*",
+                help: "Lua commands",
+            },
+            CommandSpec {
+                name: "ext.",
+                help: "Extension commands",
+            },
+        ];
+        let (tx, rx) = mpsc::channel();
+        let server = Server::start(&dir, specs, tx, Waker::new(|| {})).unwrap();
+        let loop_thread = thread::spawn(move || {
+            while let Ok(r) = rx.recv() {
+                let ok = r.command.name == "lua.hola" || r.command.name == "ext.run";
+                let _ = r.reply.send(if ok { Ok(()) } else { Err("bad".into()) });
+            }
+        });
+        let mut client = Client::connect(server.socket_path()).unwrap();
+
+        client.run("lua.hola", &["x".into()]).unwrap();
+        client.run("ext.run", &[]).unwrap();
+        assert!(client.run("lua.", &[]).is_err());
+        assert!(client.run("ext.", &[]).is_err());
+        assert!(client.run("luax.hola", &[]).is_err());
+        assert_eq!(
+            client.list().unwrap(),
+            [
+                ("lua.*".to_owned(), "Lua commands".to_owned()),
+                ("ext.*".to_owned(), "Extension commands".to_owned()),
+            ]
+        );
+
+        drop(client);
+        drop(server);
+        loop_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -82,6 +82,8 @@ pub enum Effect {
         body: String,
         slot: Option<SlotId>,
     },
+    /// Runtime binding; `[keys]` in config wins. Cleared on config reload.
+    BindKey(KeyChord, Command),
 }
 
 /// Context of one call: who is being called and where its effects go.
@@ -134,6 +136,8 @@ impl Ctx {
 pub struct Registry {
     pub components: HashMap<&'static str, usize>,
     pub commands: HashMap<&'static str, (usize, CommandSpec)>,
+    /// Commands without an exact owner that start with a prefix go to its module.
+    pub prefixes: HashMap<&'static str, usize>,
     /// Default bindings; `[keys]` in config overrides them.
     pub keys: Vec<(KeyChord, Command)>,
     pub tokens: Vec<TokenDecl>,
@@ -159,7 +163,13 @@ impl Registry {
     }
 
     pub fn command_owner(&self, name: &str) -> Option<usize> {
-        self.commands.get(name).map(|(m, _)| *m)
+        self.commands.get(name).map(|(m, _)| *m).or_else(|| {
+            self.prefixes
+                .iter()
+                .filter(|(p, _)| name.starts_with(**p))
+                .max_by_key(|(p, _)| p.len())
+                .map(|(_, m)| *m)
+        })
     }
 
     pub fn component_owner(&self, kind: &str) -> Option<usize> {
@@ -171,6 +181,7 @@ impl Registry {
             .iter()
             .filter(move |(n, _)| {
                 *n == event
+                    || *n == "*"
                     || n.strip_suffix(".*")
                         .is_some_and(|p| event.strip_prefix(p).is_some_and(|r| r.starts_with('.')))
             })
@@ -197,6 +208,12 @@ impl ModuleRegistry<'_> {
         }
     }
 
+    pub fn command_prefix(&mut self, prefix: &'static str) {
+        if self.reg.prefixes.insert(prefix, self.module).is_some() {
+            self.conflict(format!("command prefix {prefix}"));
+        }
+    }
+
     /// Panics on a malformed literal: default bindings are code, not user input.
     pub fn key(&mut self, chord: &str, command: &str) {
         let k = KeyChord::parse(chord).unwrap_or_else(|| panic!("bad chord {chord:?}"));
@@ -208,7 +225,7 @@ impl ModuleRegistry<'_> {
         self.reg.tokens.push(TokenDecl { name, fallback });
     }
 
-    /// Exact name, or `prefix.*` for a whole namespace.
+    /// Exact name, `prefix.*` for a whole namespace, or `*` for every event.
     pub fn subscribe(&mut self, event: &'static str) {
         self.reg.subscriptions.push((event, self.module));
     }
@@ -250,6 +267,27 @@ mod tests {
         assert_eq!(r.subscribers("agents.state").collect::<Vec<_>>(), [1]);
         assert_eq!(r.subscribers("panel.x").count(), 0);
         assert_eq!(r.subscribers("pane").count(), 0);
+    }
+
+    #[test]
+    fn exact_command_owner_beats_prefix_and_prefixes_conflict() {
+        let mut r = Registry::default();
+        r.for_module(0, "script").command_prefix("lua.");
+        r.for_module(1, "other").command("lua.fixed", "exact");
+        assert_eq!(r.command_owner("lua.hola"), Some(0));
+        assert_eq!(r.command_owner("lua.fixed"), Some(1));
+        assert_eq!(r.command_owner("luax.hola"), None);
+        assert!(r.conflicts.is_empty());
+        r.for_module(1, "other").command_prefix("lua.");
+        assert_eq!(r.conflicts.len(), 1);
+    }
+
+    #[test]
+    fn star_subscription_gets_every_event() {
+        let mut r = Registry::default();
+        r.for_module(0, "script").subscribe("*");
+        assert_eq!(r.subscribers("pane.opened").collect::<Vec<_>>(), [0]);
+        assert_eq!(r.subscribers("app.sync").collect::<Vec<_>>(), [0]);
     }
 
     #[test]

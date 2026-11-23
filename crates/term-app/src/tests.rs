@@ -1105,3 +1105,222 @@ fn font_size_updates_cell_publishes_on_change_and_rejects_invalid() {
 
     let _ = fs::remove_dir_all(dir);
 }
+
+struct PrefixProbe(Shared);
+
+impl Module for PrefixProbe {
+    fn name(&self) -> &'static str {
+        "pfx"
+    }
+
+    fn register(&mut self, reg: &mut ModuleRegistry<'_>) {
+        reg.command_prefix("lua.");
+        reg.command_prefix("probe.");
+        reg.subscribe("*");
+    }
+
+    fn create(
+        &mut self,
+        _: &str,
+        _: &serde_json::Value,
+        _: &mut Ctx,
+    ) -> Option<Box<dyn Component>> {
+        None
+    }
+
+    fn command(&mut self, cmd: &Command, cx: &mut Ctx) -> Result<(), String> {
+        self.0
+            .borrow_mut()
+            .log
+            .push(format!("pfx {} {}", cmd.name, cmd.args.join(" ")));
+        if cmd.name == "lua.bind" {
+            let chord = KeyChord::parse(&cmd.args[0]).ok_or("bad chord")?;
+            let bound = Command::parse(&cmd.args[1..].join(" ")).ok_or("bad command")?;
+            cx.effect(Effect::BindKey(chord, bound));
+        }
+        Ok(())
+    }
+
+    fn on_bus(&mut self, ev: &BusEvent, _: &mut Ctx) {
+        self.0.borrow_mut().log.push(format!("pfx bus {}", ev.name));
+    }
+}
+
+fn app_with_prefix(config_dir: PathBuf, keys: &[(&str, &str)]) -> (App, Shared) {
+    let shared = Shared::default();
+    let mut loaded = Loaded::default();
+    loaded.config.layout = with_sidebar();
+    loaded.config.keys = keys
+        .iter()
+        .map(|(k, c)| (KeyChord::parse(k).unwrap(), Command::parse(c).unwrap()))
+        .collect();
+    let mut app = App::new(
+        vec![
+            Box::new(ProbeModule {
+                shared: shared.clone(),
+                subscribe_layout: false,
+                tabs_component: false,
+            }),
+            Box::new(PrefixProbe(shared.clone())),
+        ],
+        loaded,
+        config_dir,
+        Waker::new(|| {}),
+    );
+    app.start();
+    shared.borrow_mut().log.clear();
+    (app, shared)
+}
+
+#[test]
+fn prefix_commands_go_to_their_module_unless_an_exact_owner_exists() {
+    let (mut app, s) = app_with_prefix(PathBuf::from("/nonexistent"), &[]);
+    app.run(Command::parse("probe.ping").unwrap()).unwrap();
+    app.run(Command::parse("probe.other").unwrap()).unwrap();
+    app.run(Command::parse("lua.hola x").unwrap()).unwrap();
+    assert!(app.run(Command::parse("nope.x").unwrap()).is_err());
+    let cmds: Vec<_> = log(&s)
+        .into_iter()
+        .filter(|l| !l.starts_with("pfx bus"))
+        .collect();
+    assert_eq!(
+        cmds,
+        ["cmd probe.ping", "pfx probe.other ", "pfx lua.hola x"]
+    );
+}
+
+#[test]
+fn star_subscriber_receives_every_published_event() {
+    let (mut app, s) = app_with_prefix(PathBuf::from("/nonexistent"), &[]);
+    app.run(Command::parse("probe.chain").unwrap()).unwrap();
+    let l = log(&s);
+    assert!(l.contains(&"pfx bus probe.done".to_owned()), "{l:?}");
+}
+
+#[test]
+fn runtime_keys_lose_to_config_keys_and_are_cleared_on_reload() {
+    let dir = std::env::temp_dir().join(format!("term-app-bindkey-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        "[layout]\ncenter = \"tabs(probe)\"\nleft = { component = \"sidebar\", width = 100 }\n\n[keys]\n\"ctrl+p\" = \"layout.toggle sidebar\"\n",
+    )
+    .unwrap();
+    let (mut app, s) = app_with_prefix(dir.clone(), &[("ctrl+p", "layout.toggle sidebar")]);
+    app.run(Command::parse("lua.bind ctrl+p probe.other").unwrap())
+        .unwrap();
+    app.run(Command::parse("lua.bind ctrl+k probe.other").unwrap())
+        .unwrap();
+    app.run(Command::parse("lua.bind ctrl+k probe.ping").unwrap())
+        .unwrap();
+    log(&s);
+    app.input(key("ctrl+k"));
+    assert_eq!(log(&s), ["cmd probe.ping"]);
+    app.input(key("ctrl+p"));
+    assert!(!app.layout.zones[0].visible);
+    assert!(log(&s).iter().all(|l| l.starts_with("pfx bus")));
+
+    app.reload_config();
+    fs::remove_dir_all(&dir).unwrap();
+    log(&s);
+    app.input(key("ctrl+k"));
+    assert_eq!(log(&s), ["probe key focused=true"]);
+}
+
+#[cfg(feature = "script")]
+#[test]
+fn init_lua_commands_and_keys_work_through_the_app() {
+    let dir = std::env::temp_dir().join(format!("term-app-script-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        "[layout]\ncenter = \"tabs(probe)\"\nleft = { component = \"sidebar\", width = 100 }\n\n[keys]\n\"ctrl+p\" = \"probe.ping\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("init.lua"),
+        r#"term.command("hola", "test", function(args) term.run("probe.chain " .. args[1]) end)
+term.on("probe.done", function() term.run("layout.toggle sidebar") end)
+term.key("ctrl+k", "lua.hola k")
+term.key("ctrl+p", "lua.hola p")"#,
+    )
+    .unwrap();
+    let shared = Shared::default();
+    let mut loaded = Loaded::default();
+    loaded.config.layout = with_sidebar();
+    loaded.config.keys = vec![(
+        KeyChord::parse("ctrl+p").unwrap(),
+        Command::parse("probe.ping").unwrap(),
+    )];
+    let mut app = App::new(
+        vec![
+            Box::new(ProbeModule {
+                shared: shared.clone(),
+                subscribe_layout: false,
+                tabs_component: false,
+            }),
+            Box::new(mod_script::ScriptModule::new(dir.join("init.lua"))),
+        ],
+        loaded,
+        dir.clone(),
+        Waker::new(|| {}),
+    );
+    app.start();
+    let settle = |app: &mut App, done: &dyn Fn(&App) -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !done(app) {
+            assert!(std::time::Instant::now() < deadline, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            app.sync_woken_components();
+        }
+    };
+    settle(&mut app, &|a| a.runtime_keys.len() == 2);
+    log(&shared);
+    assert!(app.command_specs().iter().any(|s| s.name == "lua."));
+
+    app.run(Command::parse("lua.hola x").unwrap()).unwrap();
+    settle(&mut app, &|a| !a.layout.zones[0].visible);
+    assert!(log(&shared).contains(&"cmd probe.chain".to_owned()));
+
+    let state = dir.join("ipc");
+    let (tx, rx) = mpsc::channel();
+    let server =
+        term_ipc::Server::start(&state, app.command_specs(), tx, Waker::new(|| {})).unwrap();
+    let sock = server.socket_path().to_owned();
+    let client = std::thread::spawn(move || {
+        let mut c = term_ipc::Client::connect(&sock).unwrap();
+        c.run("lua.hola", &["ipc".into()])
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !client.is_finished() {
+        assert!(std::time::Instant::now() < deadline, "ipc timed out");
+        app.serve(&rx);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    client.join().unwrap().unwrap();
+    drop(server);
+    settle(&mut app, &|a| a.layout.zones[0].visible);
+    log(&shared);
+
+    app.input(key("ctrl+k"));
+    settle(&mut app, &|a| !a.layout.zones[0].visible);
+    app.input(key("ctrl+p"));
+    assert_eq!(log(&shared).last().unwrap(), "cmd probe.ping");
+
+    fs::write(
+        dir.join("init.lua"),
+        r#"term.command("nuevo", "test", function() term.run("probe.ping") end)
+term.key("ctrl+j", "lua.nuevo")"#,
+    )
+    .unwrap();
+    app.reload_config();
+    settle(&mut app, &|a| a.runtime_keys.len() == 1);
+    log(&shared);
+    assert!(app.run(Command::parse("lua.hola x").unwrap()).is_err());
+    app.input(key("ctrl+k"));
+    assert_eq!(log(&shared), ["probe key focused=true"]);
+    app.input(key("ctrl+j"));
+    settle(&mut app, &|_| !shared.borrow().log.is_empty());
+    assert_eq!(log(&shared), ["cmd probe.ping"]);
+    fs::remove_dir_all(&dir).unwrap();
+}

@@ -1,5 +1,6 @@
 mod app;
 
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -13,7 +14,8 @@ use term_ipc::{Request, Server};
 use term_platform::{Clipboard, Decorations, Notifier, PlatformApp, WindowContext, WindowOptions};
 use term_render::{Fonts, Renderer};
 
-fn modules() -> Vec<Box<dyn Module>> {
+#[cfg_attr(not(feature = "script"), allow(unused_variables))]
+fn modules(config_dir: &Path) -> Vec<Box<dyn Module>> {
     vec![
         #[cfg(feature = "tabs")]
         Box::new(mod_tabs::TabsModule),
@@ -31,6 +33,8 @@ fn modules() -> Vec<Box<dyn Module>> {
         Box::new(mod_usage::UsageModule::default()),
         #[cfg(feature = "video")]
         Box::new(mod_video::VideoModule::default()),
+        #[cfg(feature = "script")]
+        Box::new(mod_script::ScriptModule::new(config_dir.join("init.lua"))),
     ]
 }
 
@@ -186,7 +190,7 @@ fn main() -> ExitCode {
         })
     };
     let mut app = App::new(
-        modules(),
+        modules(&dir),
         term_config::load(&dir),
         dir.clone(),
         waker.clone(),

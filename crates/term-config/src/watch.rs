@@ -53,5 +53,36 @@ fn is_relevant(ev: &Event) -> bool {
         || ev
             .paths
             .iter()
-            .any(|p| p.extension().and_then(|e| e.to_str()) == Some("toml"))
+            .any(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("toml" | "lua")))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use notify::event::{AccessKind, CreateKind, ModifyKind};
+
+    use super::*;
+
+    fn event(kind: EventKind, path: &str) -> Event {
+        Event {
+            kind,
+            paths: vec![PathBuf::from(path)],
+            attrs: Default::default(),
+        }
+    }
+
+    #[test]
+    fn relevance_accepts_toml_and_lua_only() {
+        let modify = EventKind::Modify(ModifyKind::Any);
+        let create = EventKind::Create(CreateKind::File);
+        assert!(is_relevant(&event(modify, "/tmp/config.toml")));
+        assert!(is_relevant(&event(modify, "/tmp/init.lua")));
+        assert!(is_relevant(&event(create, "/tmp/init.lua")));
+        assert!(!is_relevant(&event(modify, "/tmp/notes.txt")));
+        assert!(!is_relevant(&event(
+            EventKind::Access(AccessKind::Any),
+            "/tmp/init.lua"
+        )));
+    }
 }

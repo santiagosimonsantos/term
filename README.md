@@ -6,7 +6,7 @@ Estado: Linux probado; macOS sin probar. Diseño en `plan/ARQUITECTURA.md`, prog
 
 ## Compilar e instalar
 
-Requisitos: Rust estable (`cargo`), una GPU con Vulkan (Linux) o Metal (macOS). Opcionales: `jq` (hooks de agentes), `notify-send` (notificaciones en Linux).
+Requisitos: Rust estable (`cargo`), una GPU con Vulkan (Linux) o Metal (macOS). Opcionales: `jq` (hooks de agentes), `notify-send` (notificaciones en Linux), `ffmpeg`/`ffprobe` (`video.open`).
 
 ```sh
 cargo build --release -p term-app -p termctl
@@ -14,7 +14,7 @@ install -m 755 target/release/term target/release/termctl ~/.local/bin/
 ```
 
 - `term`: la terminal. `termctl`: la maneja desde fuera (otra terminal, scripts, agentes).
-- Cada módulo es una feature de cargo y todos van por defecto (`mod-shell`, `tabs`, `sidebar`, `statusbar`, `agents`, `usage`, `inbox`, `video`). Sin alguno: `cargo build --release -p term-app --no-default-features --features mod-shell,tabs`.
+- Cada módulo es una feature de cargo y todos van por defecto (`mod-shell`, `tabs`, `sidebar`, `statusbar`, `agents`, `usage`, `inbox`, `video`, `script`). Sin alguno: `cargo build --release -p term-app --no-default-features --features mod-shell,tabs`.
 - Entrada en el lanzador de apps (Linux): `~/.local/share/applications/term.desktop` con `Exec=$HOME/.local/bin/term`.
 - Comprobar el código: `tools/ci.sh` (formato, clippy, tests y guardas de arquitectura).
 
@@ -57,10 +57,26 @@ bus = "~/dev/terminal/.agentbus"                          # bus de agentes a vig
 orq = "<ruta del buzón de tools/orq-msg.sh>"              # opcional
 
 [modules.video]
-enabled = false                                           # true activa cast.open (.cast v2/v3)
+enabled = false                                           # true activa cast.open y video.open
 ```
 
 Temas: `themes/*.toml` con tokens semánticos (`terminal.*`, `ui.*`, `agents.state.*`…); un tema puede heredar de otro con `extends = "base"`.
+
+### Scripting en Lua (`init.lua`)
+
+Si existe `~/.config/term/init.lua` (o `~/Library/Application Support/term/init.lua` en macOS), el módulo `script` (Lua 5.4) lo carga al arrancar y al recargar la configuración (también al guardar `.lua`). Sin `init.lua` no hace nada en reposo.
+
+```lua
+term.command("saludo", "muestra un aviso", function(args)
+  term.notify("Hola", args[1] or "")
+  term.run("layout.toggle sidebar")
+end)
+term.on("pane.opened", function(p) term.notify("Panel", p.title or "") end)
+term.key("ctrl+shift+h", "lua.saludo mundo")
+```
+
+- API: `term.command(nombre, ayuda, fn(args))` registra `lua.<nombre>`; `term.on(evento, fn(carga))` recibe la carga JSON como tabla Lua; `term.run("cmd args")` ejecuta un comando; `term.key(acorde, "cmd")` añade un atajo (`[keys]` en `config.toml` siempre gana); `term.notify(título, cuerpo)` lanza una notificación.
+- Cada llamada a Lua corre en su propio hilo con un límite de 50 ms y 256 MiB de memoria (que `pcall`/`xpcall`/`coroutine.resume` no pueden tragar); el error se registra y notifica una vez sin tumbar la terminal.
 
 ## Atajos por defecto
 
@@ -134,7 +150,8 @@ Con varias terminales abiertas, `--socket <ruta>` o `TERM_SOCKET` eligen cuál (
 | Shell | `shell.new`, `shell.copy`, `shell.paste`, `shell.scroll <n\|top\|bottom>`, `shell.send [--submit] <panel> <texto>` |
 | Agentes | `agents.next-waiting`, `agents.reply <panel\|all> <texto>`, `agents.launch <cuenta> <repo> <rama>`, `agents.resume <cuenta> [<repo>]` |
 | Uso | `usage.open` (abre `usage-panel` como overlay; también con `tab.new usage-panel`; lee las cuentas de `[modules.usage]`, `~/.codex` y `~/.gemini/antigravity-cli` solo al abrirse y guarda caché en `<estado>/usage-index.json`; `1`–`4` o `←`/`→` cambian el periodo, clic en agente filtra, `esc` cierra) |
-| Grabaciones | `cast.open <fichero>` (requiere `[modules.video] enabled = true`; `space` pausa/sigue, `←`/`→` ±5 s, `+`/`-` velocidad 0,25×–4×) |
+| Grabaciones y vídeo | `cast.open <fichero>` y `video.open [--overlay] <fichero>` (requieren `[modules.video] enabled = true`; `space` pausa/sigue, `←`/`→` ±5 s, `+`/`-` velocidad 0,25×–4×; en vídeo también `.`/`,` fotograma adelante en pausa / atrás, sin audio, requiere `ffmpeg`) |
+| Lua | `lua.<nombre> [args...]` (comandos definidos con `term.command` en `init.lua`) |
 
 ## Herramientas del repo
 
@@ -152,4 +169,5 @@ Con varias terminales abiertas, `--socket <ruta>` o `TERM_SOCKET` eligen cuál (
 
 - Arranque ≈ 250 ms (objetivo 50 ms); `cat` de 100 MB ≈ 5 % más lento que Alacritty (`plan/BACKLOG.md`, P-1 y P-4).
 - Cambiar `[layout]` en caliente pierde las pestañas creadas después (N-2).
+- Vídeo (`video.open`): cada fotograma ocupa una textura nueva en la GPU y se guardan hasta 120; en un panel grande puede usar cientos de MB de memoria de vídeo (V-1).
 - macOS: sin probar; la notificación se muestra pero el clic no vuelve a la terminal.

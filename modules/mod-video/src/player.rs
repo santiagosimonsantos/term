@@ -499,43 +499,14 @@ impl Component for Cast {
         let metrics = TextMetrics::new(self.cell_size.w, self.cell_size.h);
         match &mut self.body {
             CastBody::Error { message, damaged } => {
-                scene.clipped(area, |scene| {
-                    scene.rect(area, theme.color("terminal.background"));
-                    let pad = 16.0;
-                    let max_w = (area.w - pad * 2.0).max(0.0);
-                    let title = truncate_ellipsis(
-                        "No se pudo abrir la grabación",
-                        max_w,
-                        metrics.cell_width,
-                    );
-                    if !title.is_empty() {
-                        scene.text(
-                            Point::new(area.x + pad, area.y + pad),
-                            title,
-                            TextStyle {
-                                family: None,
-                                size: metrics.font_size(),
-                                weight: Weight::Bold,
-                                italic: false,
-                                color: theme.color("ui.fg"),
-                            },
-                        );
-                    }
-                    let detail = truncate_ellipsis(message, max_w, metrics.cell_width);
-                    if !detail.is_empty() {
-                        scene.text(
-                            Point::new(area.x + pad, area.y + pad + metrics.cell_height * 1.5),
-                            detail,
-                            TextStyle {
-                                family: None,
-                                size: metrics.font_size(),
-                                weight: Weight::Regular,
-                                italic: false,
-                                color: theme.color("ui.muted"),
-                            },
-                        );
-                    }
-                });
+                draw_error_panel(
+                    scene,
+                    area,
+                    theme,
+                    metrics,
+                    "No se pudo abrir la grabación",
+                    message,
+                );
                 *damaged = false;
             }
             CastBody::Live(live) => {
@@ -624,7 +595,50 @@ fn spawn_clock_thread(
         .ok()
 }
 
-fn draw_status_badge(
+pub(crate) fn draw_error_panel(
+    scene: &mut Scene,
+    area: Rect,
+    theme: &Theme,
+    metrics: TextMetrics,
+    heading: &str,
+    message: &str,
+) {
+    scene.clipped(area, |scene| {
+        scene.rect(area, theme.color("terminal.background"));
+        let pad = 16.0;
+        let max_w = (area.w - pad * 2.0).max(0.0);
+        let title = truncate_ellipsis(heading, max_w, metrics.cell_width);
+        if !title.is_empty() {
+            scene.text(
+                Point::new(area.x + pad, area.y + pad),
+                title,
+                TextStyle {
+                    family: None,
+                    size: metrics.font_size(),
+                    weight: Weight::Bold,
+                    italic: false,
+                    color: theme.color("ui.fg"),
+                },
+            );
+        }
+        let detail = truncate_ellipsis(message, max_w, metrics.cell_width);
+        if !detail.is_empty() {
+            scene.text(
+                Point::new(area.x + pad, area.y + pad + metrics.cell_height * 1.5),
+                detail,
+                TextStyle {
+                    family: None,
+                    size: metrics.font_size(),
+                    weight: Weight::Regular,
+                    italic: false,
+                    color: theme.color("ui.muted"),
+                },
+            );
+        }
+    });
+}
+
+pub(crate) fn draw_status_badge(
     scene: &mut Scene,
     area: Rect,
     theme: &Theme,
@@ -647,7 +661,7 @@ fn draw_status_badge(
     draw_badge(scene, rect, theme, metrics, &Badge { text: label });
 }
 
-fn status_label(
+pub(crate) fn status_label(
     state: PlaybackState,
     speed: f64,
     position: Duration,
@@ -708,7 +722,7 @@ pub fn vt_palette(theme: &Theme) -> Palette {
     }
 }
 
-fn parsed_cell_size(value: &Value) -> Option<Size> {
+pub(crate) fn parsed_cell_size(value: &Value) -> Option<Size> {
     let w = value
         .get("cell_width")
         .and_then(Value::as_f64)
@@ -720,7 +734,7 @@ fn parsed_cell_size(value: &Value) -> Option<Size> {
     Some(Size::new(w, h))
 }
 
-fn expand_home(raw: &str) -> PathBuf {
+pub(crate) fn expand_home(raw: &str) -> PathBuf {
     if (raw == "~" || raw.starts_with("~/"))
         && let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
     {
