@@ -1031,7 +1031,13 @@ mod tests {
                 second.to_str().unwrap(),
             ],
         );
-        std::os::unix::fs::symlink(&repo, &repo_link).unwrap();
+        assert!(
+            std::process::Command::new("ln")
+                .args(["-s", repo.to_str().unwrap(), repo_link.to_str().unwrap()])
+                .status()
+                .unwrap()
+                .success()
+        );
         fs::write(repo.join("shared.rs"), "main edit\n").unwrap();
         fs::write(second.join("shared.rs"), "second edit\n").unwrap();
 
