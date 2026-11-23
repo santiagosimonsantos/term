@@ -24,6 +24,7 @@ impl Module for StatusbarModule {
         reg.component("statusbar");
         reg.subscribe("layout.changed");
         reg.subscribe("usage.changed");
+        reg.subscribe("inbox.changed");
         reg.subscribe("app.sync");
         reg.token("statusbar.bg", Some("ui.statusbar.bg"));
         reg.token("ui.statusbar.bg", Some("ui.bg"));
@@ -53,6 +54,7 @@ enum Segment {
     Tabs,
     Clock,
     Usage,
+    Inbox,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +71,7 @@ enum ItemKind {
     Tabs,
     Clock,
     Usage(UsageLevel),
+    Inbox,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,6 +96,7 @@ struct Statusbar {
     tab_total: usize,
     clock_text: String,
     usage: Vec<UsageEntry>,
+    inbox_text: String,
     clock: Option<ClockHandle>,
     damaged: bool,
 }
@@ -118,6 +122,7 @@ impl Statusbar {
             tab_total: 0,
             clock_text,
             usage: Vec::new(),
+            inbox_text: String::new(),
             clock,
             damaged: true,
         }
@@ -151,6 +156,9 @@ impl Statusbar {
                     for entry in &self.usage {
                         out.push((ItemKind::Usage(entry.level), entry.text.clone()));
                     }
+                }
+                Segment::Inbox if !self.inbox_text.is_empty() => {
+                    out.push((ItemKind::Inbox, self.inbox_text.clone()));
                 }
                 _ => {}
             }
@@ -196,6 +204,33 @@ impl Statusbar {
             .collect();
         if parsed != self.usage {
             self.usage = parsed;
+            self.damaged = true;
+            return true;
+        }
+        false
+    }
+
+    fn apply_inbox_event(&mut self, payload: &Value) -> bool {
+        let Some(map) = payload.as_object() else {
+            return false;
+        };
+        let mut counts = std::collections::BTreeMap::new();
+        for (name, val) in map {
+            if let Some(count) = val.as_u64().filter(|&n| n > 0) {
+                counts.insert(name.as_str(), count);
+            }
+        }
+        let next = if counts.is_empty() {
+            String::new()
+        } else {
+            let parts: Vec<String> = counts
+                .into_iter()
+                .map(|(name, count)| format!("{name} {count}"))
+                .collect();
+            format!("✉ {}", parts.join(" · "))
+        };
+        if next != self.inbox_text {
+            self.inbox_text = next;
             self.damaged = true;
             return true;
         }
@@ -253,6 +288,14 @@ impl Component for Statusbar {
             }
             "usage.changed" => {
                 if self.apply_usage_event(payload)
+                    && let Some(slot) = cx.slot
+                {
+                    cx.effect(Effect::Damage(slot));
+                }
+                Handled::Yes
+            }
+            "inbox.changed" => {
+                if self.apply_inbox_event(payload)
                     && let Some(slot) = cx.slot
                 {
                     cx.effect(Effect::Damage(slot));
@@ -593,6 +636,7 @@ fn segment_style(kind: ItemKind, size: f32, theme: &Theme) -> TextStyle {
         ItemKind::Usage(UsageLevel::Ok) => (Weight::Medium, theme.color("usage.ok")),
         ItemKind::Usage(UsageLevel::Warn) => (Weight::Medium, theme.color("usage.warn")),
         ItemKind::Usage(UsageLevel::Over) => (Weight::Bold, theme.color("usage.over")),
+        ItemKind::Inbox => (Weight::Medium, theme.color("statusbar.accent")),
     };
     TextStyle {
         family: None,
@@ -624,7 +668,12 @@ fn parse_config(config: &Value) -> StatusbarConfig {
     let (left, right) = if !has_left && !has_right {
         (
             vec![Segment::Title],
-            vec![Segment::Usage, Segment::Tabs, Segment::Clock],
+            vec![
+                Segment::Inbox,
+                Segment::Usage,
+                Segment::Tabs,
+                Segment::Clock,
+            ],
         )
     } else {
         (
@@ -656,6 +705,7 @@ fn parse_side(val: Option<&Value>, side: &str, warnings: &mut Vec<String>) -> Ve
             Some("tabs") => out.push(Segment::Tabs),
             Some("clock") => out.push(Segment::Clock),
             Some("usage") => out.push(Segment::Usage),
+            Some("inbox") => out.push(Segment::Inbox),
             Some(other) => warnings.push(format!("unknown segment {other:?} ignored")),
             None => warnings.push(format!("non-string segment in {side} ignored")),
         }
@@ -1071,5 +1121,57 @@ mod tests {
         assert_ne!(theme.color("usage.over"), Color::TRANSPARENT);
         assert_ne!(theme.color("usage.ok"), theme.color("usage.warn"));
         assert_ne!(theme.color("usage.warn"), theme.color("usage.over"));
+    }
+
+    #[test]
+    fn inbox_segment_formats_counts_and_hides_when_empty() {
+        let mut reg = Registry::default();
+        StatusbarModule.register(&mut reg.for_module(0, "statusbar"));
+        assert!(reg.subscribers("inbox.changed").any(|m| m == 0));
+
+        let theme = test_theme();
+        let mut bar = Statusbar::from_config(
+            &json!({"left": ["title"], "right": ["inbox", "tabs"], "cell_width": 8.0, "cell_height": 16.0}),
+            Waker::new(|| {}),
+        );
+        bar.title = "shell".into();
+        bar.tab_active = Some(1);
+        bar.tab_total = 2;
+        bar.damaged = false;
+
+        let mut cx = Ctx::new(Some(SlotId(5)), false, Waker::new(|| {}));
+        let ev = Event::Bus(BusEvent {
+            name: "inbox.changed".into(),
+            payload: json!({ "codex": 1, "claude": 3, "agy": 0 }),
+        });
+        assert_eq!(bar.on_event(&ev, &mut cx), Handled::Yes);
+        assert!(bar.damaged());
+        assert!(cx.take_effects().contains(&Effect::Damage(SlotId(5))));
+
+        let mut scene = Scene::default();
+        bar.draw(Rect::new(0.0, 0.0, 500.0, 24.0), &mut scene, &theme);
+        let texts = text_prims(&scene);
+        assert_eq!(
+            texts
+                .iter()
+                .map(|(_, t, c)| (t.as_str(), *c))
+                .collect::<Vec<_>>(),
+            vec![
+                ("shell", theme.color("statusbar.fg")),
+                ("✉ claude 3 · codex 1", theme.color("statusbar.accent")),
+                ("1/2", theme.color("statusbar.accent")),
+            ]
+        );
+
+        let clear = Event::Bus(BusEvent {
+            name: "inbox.changed".into(),
+            payload: json!({}),
+        });
+        assert_eq!(bar.on_event(&clear, &mut cx), Handled::Yes);
+        assert!(bar.damaged());
+        scene.clear();
+        bar.draw(Rect::new(0.0, 0.0, 500.0, 24.0), &mut scene, &theme);
+        let cleared: Vec<String> = text_prims(&scene).into_iter().map(|(_, t, _)| t).collect();
+        assert_eq!(cleared, ["shell", "1/2"]);
     }
 }
