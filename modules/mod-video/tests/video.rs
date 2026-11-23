@@ -596,3 +596,147 @@ fn dropping_video_kills_and_reaps_ffmpeg_process() {
         .is_ok_and(|s| s.success());
     assert!(!alive_after, "ffmpeg pid {pid} stayed alive after drop");
 }
+
+#[test]
+fn pending_overlay_overwrites_stale_and_empty_create_shows_error_panel() {
+    let theme = test_theme();
+    let area = Rect::new(0.0, 0.0, 480.0, 200.0);
+    let mut module = VideoModule::default();
+    let mut cx = noop_cx();
+    module.start(&json!({"enabled": true}), &mut cx);
+
+    module
+        .command(
+            &Command::new(
+                "video.open",
+                vec!["--overlay".into(), "/nonexistent/first.webm".into()],
+            ),
+            &mut cx,
+        )
+        .unwrap();
+    module
+        .command(
+            &Command::new(
+                "video.open",
+                vec!["--overlay".into(), "/nonexistent/second.webm".into()],
+            ),
+            &mut cx,
+        )
+        .unwrap();
+    let _ = cx.take_effects();
+
+    let comp = module
+        .create("video", &json!({}), &mut cx)
+        .expect("create should consume latest pending overlay file");
+    assert!(comp.damaged());
+    let titles: Vec<String> = cx
+        .take_effects()
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Publish(ev) if ev.name == "pane.title" => {
+                ev.payload["title"].as_str().map(str::to_owned)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(titles, vec!["second.webm"]);
+
+    let mut empty = module
+        .create("video", &json!({}), &mut cx)
+        .expect("create without file should show error panel");
+    let mut scene = Scene::default();
+    empty.draw(area, &mut scene, &theme);
+    assert!(!empty.damaged());
+    assert!(
+        scene_texts(&scene)
+            .iter()
+            .any(|t| t.contains("falta la ruta"))
+    );
+
+    module
+        .command(
+            &Command::new(
+                "video.open",
+                vec!["--overlay".into(), "/nonexistent/stale.webm".into()],
+            ),
+            &mut cx,
+        )
+        .unwrap();
+    module
+        .command(
+            &Command::new("video.open", vec!["/nonexistent/tab.webm".into()]),
+            &mut cx,
+        )
+        .unwrap();
+    let _ = cx.take_effects();
+
+    let mut after_tab = module
+        .create("video", &json!({}), &mut cx)
+        .expect("stale pending overlay should have been cleared");
+    scene.clear();
+    after_tab.draw(area, &mut scene, &theme);
+    assert!(
+        scene_texts(&scene)
+            .iter()
+            .any(|t| t.contains("falta la ruta"))
+    );
+}
+
+#[test]
+fn rapid_relaunch_seeks_and_resizes_never_kill_new_ffmpeg() {
+    if !has_ffmpeg() {
+        eprintln!("AVISO: se omite test de relanzado rápido porque falta ffmpeg/ffprobe");
+        return;
+    }
+    let dir = TempDir::new("rapid-relaunch");
+    let path = generate_test_video(dir.path(), "rapid.webm", 8, 160, 120, 10);
+    let theme = test_theme();
+    let clock = Arc::new(ManualClock::new(Duration::ZERO));
+    let (tx, rx) = mpsc::channel();
+    let (mut video, _) = Video::from_config_with_bins(
+        &json!({"file": path.to_string_lossy()}),
+        clock.clone(),
+        Waker::new(move || {
+            let _ = tx.send(());
+        }),
+        VideoBins::default(),
+    );
+    let mut scene = Scene::default();
+    let mut cx = noop_cx();
+
+    let a1 = Rect::new(0.0, 0.0, 160.0, 120.0);
+    let a2 = Rect::new(0.0, 0.0, 80.0, 60.0);
+    let a3 = Rect::new(0.0, 0.0, 128.0, 96.0);
+    video.draw(a1, &mut scene, &theme);
+    wait_frame(&mut video, &rx, a1, &theme).expect("initial frame");
+
+    for _ in 0..4 {
+        video.on_event(&key_ev(Key::Named(NamedKey::Right), Mods::NONE), &mut cx);
+        video.draw(a2, &mut scene, &theme);
+        video.on_event(&key_ev(Key::Named(NamedKey::Left), Mods::NONE), &mut cx);
+        video.draw(a3, &mut scene, &theme);
+    }
+
+    let mut final_img = None;
+    for _ in 0..10 {
+        if let Some(img) = wait_frame(&mut video, &rx, a3, &theme)
+            && (img.width, img.height) == (128, 96)
+        {
+            final_img = Some(img);
+            break;
+        }
+    }
+    let final_img = final_img.expect("final 128x96 frame should arrive after rapid relaunches");
+    assert_eq!(
+        video.state(),
+        Some(PlaybackState::Playing),
+        "new ffmpeg should not be killed into Ended"
+    );
+
+    clock.advance(Duration::from_millis(100));
+    video.notify_clock();
+    let next_img = wait_frame(&mut video, &rx, a3, &theme).expect("next frame after relaunch");
+    assert_ne!(next_img.id, final_img.id);
+    assert_eq!((next_img.width, next_img.height), (128, 96));
+    assert_eq!(video.state(), Some(PlaybackState::Playing));
+}

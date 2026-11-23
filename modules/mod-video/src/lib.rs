@@ -68,6 +68,9 @@ impl Module for VideoModule {
             .get("enabled")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        if !self.enabled {
+            self.pending_overlay_file = None;
+        }
     }
 
     fn create(&mut self, kind: &str, config: &Value, cx: &mut Ctx) -> Option<Box<dyn Component>> {
@@ -133,6 +136,7 @@ impl Module for VideoModule {
                     self.pending_overlay_file = Some(file);
                     cx.run(Command::new("layout.overlay", vec!["video".into()]));
                 } else {
+                    self.pending_overlay_file = None;
                     let payload = json!({ "file": file }).to_string();
                     cx.run(Command::new("tab.new", vec!["video".into(), payload]));
                 }

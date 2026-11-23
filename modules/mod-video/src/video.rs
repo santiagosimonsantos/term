@@ -252,9 +252,11 @@ impl VideoShared {
     }
 }
 
+type ActiveChild = Arc<Mutex<Option<(u64, Child)>>>;
+
 struct LiveVideo {
     shared: Arc<(Mutex<VideoShared>, Condvar)>,
-    active_child: Arc<Mutex<Option<Child>>>,
+    active_child: ActiveChild,
     clock: Arc<dyn Clock>,
     thread: Option<JoinHandle<()>>,
 }
@@ -264,9 +266,10 @@ impl Drop for LiveVideo {
         {
             let mut guard = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
             guard.stop = true;
+            guard.generation += 1;
+            kill_child_before_gen(&self.active_child, guard.generation);
             self.shared.1.notify_all();
         }
-        kill_active_child(&self.active_child);
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
@@ -440,7 +443,7 @@ impl Video {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
-            .map(Child::id)
+            .map(|(_, child)| child.id())
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> Handled {
@@ -557,10 +560,10 @@ impl Video {
                     }
                 }
             }
+            if need_kill {
+                kill_child_before_gen(&live.active_child, guard.generation);
+            }
             live.shared.1.notify_all();
-        }
-        if need_kill {
-            kill_active_child(&live.active_child);
         }
         Handled::Yes
     }
@@ -618,7 +621,6 @@ impl Component for Video {
             }
             VideoBody::Live(live) => {
                 let now = live.clock.now();
-                let mut need_kill = false;
                 let (frame, error, state, speed, position, duration) = {
                     let mut guard = live.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
                     if guard.error.is_none() && area.w >= 2.0 && area.h >= 2.0 {
@@ -638,7 +640,7 @@ impl Component for Video {
                                     guard.media_now(now)
                                 };
                                 guard.request_relaunch(seek, desired, now);
-                                need_kill = true;
+                                kill_child_before_gen(&live.active_child, guard.generation);
                                 live.shared.1.notify_all();
                             }
                         }
@@ -653,9 +655,6 @@ impl Component for Video {
                         guard.meta.duration,
                     )
                 };
-                if need_kill {
-                    kill_active_child(&live.active_child);
-                }
                 if let Some(msg) = error {
                     draw_error_panel(
                         scene,
@@ -716,7 +715,7 @@ fn spawn_reader_thread(
     path: PathBuf,
     ffmpeg_bin: String,
     shared: Arc<(Mutex<VideoShared>, Condvar)>,
-    active_child: Arc<Mutex<Option<Child>>>,
+    active_child: ActiveChild,
     clock: Arc<dyn Clock>,
     waker: Waker,
 ) -> Option<JoinHandle<()>> {
@@ -738,13 +737,31 @@ fn spawn_reader_thread(
                     }
                     if let Some(req) = guard.relaunch.take() {
                         let fps = guard.meta.fps;
+                        let spawn_gen = guard.generation;
                         drop(guard);
                         stdout = None;
                         reap_active_child(&active_child);
                         match spawn_ffmpeg(&ffmpeg_bin, &path, req, fps) {
                             Ok((child, out)) => {
-                                *active_child.lock().unwrap_or_else(PoisonError::into_inner) =
-                                    Some(child);
+                                let stale_child = {
+                                    let guard =
+                                        shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+                                    if guard.stop || guard.generation != spawn_gen {
+                                        Some(child)
+                                    } else {
+                                        *active_child
+                                            .lock()
+                                            .unwrap_or_else(PoisonError::into_inner) =
+                                            Some((spawn_gen, child));
+                                        None
+                                    }
+                                };
+                                if let Some(mut child) = stale_child {
+                                    drop(out);
+                                    let _ = child.kill();
+                                    let _ = child.wait();
+                                    continue;
+                                }
                                 stdout = Some(out);
                                 stream_width = req.width;
                                 stream_height = req.height;
@@ -827,37 +844,32 @@ fn spawn_reader_thread(
                     scratch.resize(frame_bytes, 0);
                 }
 
-                let (kept_frame, read_count, dropped_count, hit_eof) = match plan {
+                let (kept_frame, read_count, dropped_count, hit_eof): (
+                    Option<Arc<[u8]>>,
+                    u64,
+                    u64,
+                    bool,
+                ) = match plan {
                     ReadPlan::StepOne => match reader.read_exact(&mut scratch) {
-                        Ok(()) => (Some(scratch.clone()), 1u64, 0u64, false),
+                        Ok(()) => (Some(Arc::from(scratch.as_slice())), 1, 0, false),
                         Err(_) => (None, 0, 0, true),
                     },
                     ReadPlan::SkipAndKeep { skip } => {
-                        let mut last_ok: Option<Vec<u8>> = None;
                         let mut reads = 0u64;
                         let mut eof = false;
-                        for step in 0..=skip {
+                        for _ in 0..=skip {
                             match reader.read_exact(&mut scratch) {
                                 Ok(()) => {
                                     reads += 1;
-                                    if step == skip {
-                                        last_ok = Some(scratch.clone());
-                                    }
                                 }
                                 Err(_) => {
-                                    if reads > 0 && last_ok.is_none() {
-                                        last_ok = Some(scratch.clone());
-                                    }
                                     eof = true;
                                     break;
                                 }
                             }
                         }
-                        let dropped = if last_ok.is_some() {
-                            reads.saturating_sub(1)
-                        } else {
-                            0
-                        };
+                        let last_ok = (reads > 0).then(|| Arc::from(scratch.as_slice()));
+                        let dropped = reads.saturating_sub(1);
                         (last_ok, reads, dropped, eof)
                     }
                 };
@@ -875,7 +887,7 @@ fn spawn_reader_thread(
                     }
                     let mut changed = false;
                     if let Some(rgba) = kept_frame
-                        && let Some(img) = Image::new(stream_width, stream_height, Arc::from(rgba))
+                        && let Some(img) = Image::new(stream_width, stream_height, rgba)
                     {
                         let frame_index = stream_idx.saturating_sub(1);
                         let pos = stream_start.saturating_add(Duration::from_secs_f64(
@@ -953,16 +965,18 @@ fn spawn_ffmpeg(
     Ok((child, stdout))
 }
 
-fn kill_active_child(slot: &Arc<Mutex<Option<Child>>>) {
+fn kill_child_before_gen(slot: &ActiveChild, generation: u64) {
     let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(child) = guard.as_mut() {
+    if let Some((child_gen, child)) = guard.as_mut()
+        && *child_gen < generation
+    {
         let _ = child.kill();
     }
 }
 
-fn reap_active_child(slot: &Arc<Mutex<Option<Child>>>) {
+fn reap_active_child(slot: &ActiveChild) {
     let child = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
-    if let Some(mut child) = child {
+    if let Some((_, mut child)) = child {
         let _ = child.kill();
         let _ = child.wait();
     }
