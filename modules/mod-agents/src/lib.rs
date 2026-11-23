@@ -1,13 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command as ProcessCommand, Stdio};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use notify::{Event, EventKind, RecursiveMode, Watcher};
 use serde_json::{Map, Value, json};
-use term_core::{BusEvent, Command, Ctx, Module, ModuleRegistry};
+use term_core::{BusEvent, Command, Ctx, Effect, Module, ModuleRegistry, SlotId};
+
+const COLLISION_SCAN_INTERVAL: Duration = Duration::from_secs(3);
+const GIT_TIMEOUT: Duration = Duration::from_secs(2);
+const GIT_OUTPUT_LIMIT: usize = 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pane {
@@ -27,11 +34,19 @@ struct PaneLocation {
     shell: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Collision {
+    path: String,
+    slots: Vec<u64>,
+}
+
 #[derive(Default)]
 struct Shared {
     panes: BTreeMap<u64, Pane>,
     locations: HashMap<u64, PaneLocation>,
+    collisions: Vec<Collision>,
     pending: Option<Value>,
+    pending_notifications: Vec<Collision>,
 }
 
 struct Monitor {
@@ -98,14 +113,34 @@ impl Module for AgentsModule {
         match ev.name.as_str() {
             "layout.changed" => self.layout_changed(&ev.payload, cx),
             "app.sync" => {
-                if let Some(payload) = self
-                    .shared
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .pending
-                    .take()
-                {
+                let (payload, notifications) = {
+                    let mut shared = self
+                        .shared
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    (
+                        shared.pending.take(),
+                        std::mem::take(&mut shared.pending_notifications),
+                    )
+                };
+                if let Some(payload) = payload {
                     cx.publish("agents.state", payload);
+                }
+                for collision in notifications {
+                    cx.effect(Effect::Notify {
+                        title: "Colisión de cambios".into(),
+                        body: format!(
+                            "{} · paneles {}",
+                            collision.path,
+                            collision
+                                .slots
+                                .iter()
+                                .map(u64::to_string)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        slot: collision.slots.first().copied().map(SlotId),
+                    });
                 }
             }
             _ => {}
@@ -124,10 +159,18 @@ impl AgentsModule {
             shared.locations = locations;
             let allowed: BTreeSet<_> = shared.locations.keys().copied().collect();
             let previous = shared.panes.clone();
+            let previous_collisions = shared.collisions.clone();
             shared.panes.retain(|slot, _| allowed.contains(slot));
-            if shared.panes != previous {
+            shared
+                .collisions
+                .retain(|collision| collision.slots.iter().all(|slot| allowed.contains(slot)));
+            let current_collisions = shared.collisions.clone();
+            shared
+                .pending_notifications
+                .retain(|collision| collision.slots.iter().all(|slot| allowed.contains(slot)));
+            if shared.panes != previous || current_collisions != previous_collisions {
                 shared.pending = None;
-                Some(state_payload(&shared.panes))
+                Some(state_payload(&shared.panes, &shared.collisions))
             } else {
                 None
             }
@@ -240,12 +283,18 @@ fn start_monitor(
                 return;
             }
             update_from_dir(&dir, &shared, &waker);
+            let mut next_scan = Instant::now() + COLLISION_SCAN_INTERVAL;
             while !thread_stop.load(std::sync::atomic::Ordering::SeqCst) {
-                match rx.recv() {
+                let wait = next_scan.saturating_duration_since(Instant::now());
+                match rx.recv_timeout(wait) {
                     Ok(_) if thread_stop.load(std::sync::atomic::Ordering::SeqCst) => break,
                     Ok(Ok(_)) => update_from_dir(&dir, &shared, &waker),
                     Ok(Err(_)) => eprintln!("mod-agents: state watch failed"),
-                    Err(mpsc::RecvError) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        update_collisions(&shared, &waker);
+                        next_scan = Instant::now() + COLLISION_SCAN_INTERVAL;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
         })
@@ -274,9 +323,254 @@ fn update_from_dir(dir: &Path, shared: &Arc<Mutex<Shared>>, waker: &term_core::W
     panes.retain(|slot, _| state.locations.contains_key(slot));
     if state.panes != panes {
         state.panes = panes;
-        state.pending = Some(state_payload(&state.panes));
+        state.pending = Some(state_payload(&state.panes, &state.collisions));
         drop(state);
         waker.wake();
+    }
+}
+
+fn update_collisions(shared: &Arc<Mutex<Shared>>, waker: &term_core::Waker) {
+    let panes = shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .panes
+        .clone();
+    let mut next = scan_collisions(&panes);
+    let mut state = shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    next.retain(|collision| {
+        collision.slots.iter().all(|slot| {
+            state.locations.contains_key(slot)
+                && panes
+                    .get(slot)
+                    .zip(state.panes.get(slot))
+                    .is_some_and(|(scanned, current)| {
+                        scanned.agent == current.agent && scanned.cwd == current.cwd
+                    })
+        })
+    });
+    if state.collisions == next {
+        return;
+    }
+    let previous: BTreeSet<_> = state.collisions.iter().cloned().collect();
+    state
+        .pending_notifications
+        .retain(|collision| next.contains(collision));
+    state.pending_notifications.extend(
+        next.iter()
+            .filter(|collision| !previous.contains(*collision))
+            .cloned(),
+    );
+    state.collisions = next;
+    state.pending = Some(state_payload(&state.panes, &state.collisions));
+    drop(state);
+    waker.wake();
+}
+
+fn scan_collisions(panes: &BTreeMap<u64, Pane>) -> Vec<Collision> {
+    scan_collisions_with(panes, run_git)
+}
+
+fn scan_collisions_with(
+    panes: &BTreeMap<u64, Pane>,
+    mut run: impl FnMut(&Path, &[&str]) -> Option<Vec<u8>>,
+) -> Vec<Collision> {
+    let mut candidates: BTreeMap<PathBuf, Vec<(u64, PathBuf)>> = BTreeMap::new();
+    for (slot, pane) in panes {
+        if pane.agent.as_deref().is_none_or(str::is_empty) {
+            continue;
+        }
+        let Some(cwd) = pane.cwd.as_deref().filter(|cwd| !cwd.is_empty()) else {
+            continue;
+        };
+        let cwd = PathBuf::from(cwd);
+        let Some(common_dir) = common_dir_from_metadata(&cwd) else {
+            continue;
+        };
+        candidates.entry(common_dir).or_default().push((*slot, cwd));
+    }
+
+    let mut collisions = BTreeSet::new();
+    for worktrees in candidates.values().filter(|group| group.len() > 1) {
+        let mut repos: BTreeMap<PathBuf, BTreeMap<Vec<u8>, Vec<u64>>> = BTreeMap::new();
+        let mut resolved = BTreeMap::new();
+        for (slot, cwd) in worktrees {
+            let Some(metadata) = run(cwd, &["rev-parse", "--show-toplevel", "--git-common-dir"])
+            else {
+                continue;
+            };
+            let mut lines = metadata.split(|byte| *byte == b'\n');
+            let (Some(root), Some(common)) = (lines.next(), lines.next()) else {
+                continue;
+            };
+            let (Ok(root), Ok(common)) = (std::str::from_utf8(root), std::str::from_utf8(common))
+            else {
+                continue;
+            };
+            let root = resolve_git_path(cwd, root.trim());
+            let common = resolve_git_path(cwd, common.trim());
+            if root.as_os_str().is_empty() || common.as_os_str().is_empty() {
+                continue;
+            }
+            resolved.insert(*slot, (root.clone(), common.clone()));
+            repos.entry(common).or_default();
+        }
+        let mut status_by_root = BTreeMap::new();
+        for (slot, (root, common)) in resolved {
+            if !status_by_root.contains_key(&root) {
+                let status = run(
+                    &root,
+                    &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+                )
+                .and_then(|output| parse_status_paths(&output));
+                status_by_root.insert(root.clone(), status);
+            }
+            let Some(paths) = status_by_root.get(&root).and_then(Option::as_ref) else {
+                continue;
+            };
+            for path in paths {
+                repos
+                    .entry(common.clone())
+                    .or_default()
+                    .entry(path.clone())
+                    .or_default()
+                    .push(slot);
+            }
+        }
+        for paths in repos.values_mut() {
+            for (path, slots) in paths.iter_mut() {
+                slots.sort_unstable();
+                slots.dedup();
+                if slots.len() > 1 {
+                    collisions.insert(Collision {
+                        path: String::from_utf8_lossy(path).into_owned(),
+                        slots: slots.clone(),
+                    });
+                }
+            }
+        }
+    }
+    collisions.into_iter().collect()
+}
+
+fn common_dir_from_metadata(cwd: &Path) -> Option<PathBuf> {
+    let mut current = fs::canonicalize(cwd).ok()?;
+    loop {
+        let dot_git = current.join(".git");
+        if dot_git.is_dir() {
+            let common = read_common_dir(&dot_git).unwrap_or(dot_git);
+            return fs::canonicalize(common).ok();
+        }
+        if dot_git.is_file() {
+            let pointer = fs::read_to_string(&dot_git).ok()?;
+            let git_dir = pointer.trim().strip_prefix("gitdir:")?.trim();
+            let git_dir = resolve_git_path(&current, git_dir);
+            let common = read_common_dir(&git_dir).unwrap_or(git_dir);
+            return fs::canonicalize(common).ok();
+        }
+        if !current.pop() {
+            return None;
+        }
+    }
+}
+
+fn read_common_dir(git_dir: &Path) -> Option<PathBuf> {
+    let value = fs::read_to_string(git_dir.join("commondir")).ok()?;
+    Some(resolve_git_path(git_dir, value.trim()))
+}
+
+fn resolve_git_path(base: &Path, value: &str) -> PathBuf {
+    let path = PathBuf::from(value);
+    if path.is_absolute() {
+        path
+    } else {
+        base.join(path)
+    }
+}
+
+fn parse_status_paths(output: &[u8]) -> Option<BTreeSet<Vec<u8>>> {
+    if output.len() > GIT_OUTPUT_LIMIT {
+        return None;
+    }
+    let mut paths = BTreeSet::new();
+    let mut fields = output.split(|byte| *byte == 0);
+    while let Some(record) = fields.next() {
+        if record.len() < 4 || record[2] != b' ' {
+            continue;
+        }
+        let status = &record[..2];
+        paths.insert(record[3..].to_vec());
+        if status.iter().any(|byte| matches!(byte, b'R' | b'C'))
+            && let Some(previous) = fields.next().filter(|path| !path.is_empty())
+        {
+            paths.insert(previous.to_vec());
+        }
+    }
+    Some(paths)
+}
+
+fn run_git(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let mut command = ProcessCommand::new("git");
+    command
+        .arg("-C")
+        .arg(cwd)
+        .arg("-c")
+        .arg("core.fsmonitor=false")
+        .arg("-c")
+        .arg("core.untrackedCache=false")
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_PREFIX",
+    ] {
+        command.env_remove(key);
+    }
+    run_with_timeout(command, GIT_TIMEOUT, GIT_OUTPUT_LIMIT)
+}
+
+fn run_with_timeout(
+    mut command: ProcessCommand,
+    timeout: Duration,
+    output_limit: usize,
+) -> Option<Vec<u8>> {
+    let mut child = command.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    let reader = thread::spawn(move || {
+        let mut output = Vec::new();
+        let mut stdout = stdout.take(output_limit.saturating_add(1) as u64);
+        stdout.read_to_end(&mut output).ok()?;
+        Some(output)
+    });
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let output = reader.join().ok()??;
+                if status.success() && output.len() <= output_limit {
+                    return Some(output);
+                }
+                return None;
+            }
+            Ok(None) if started.elapsed() < timeout => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) | Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return None;
+            }
+        }
     }
 }
 
@@ -397,7 +691,7 @@ fn ordered_waiting(panes: &BTreeMap<u64, Pane>) -> Vec<u64> {
     waiting.into_iter().map(|(slot, _)| slot).collect()
 }
 
-fn state_payload(panes: &BTreeMap<u64, Pane>) -> Value {
+fn state_payload(panes: &BTreeMap<u64, Pane>, collisions: &[Collision]) -> Value {
     let values: Map<String, Value> = panes
         .iter()
         .map(|(slot, pane)| {
@@ -419,6 +713,10 @@ fn state_payload(panes: &BTreeMap<u64, Pane>) -> Value {
     json!({
         "panes": values,
         "waiting": ordered_waiting(panes),
+        "collisions": collisions
+            .iter()
+            .map(|collision| json!({"path": collision.path, "slots": collision.slots}))
+            .collect::<Vec<_>>(),
     })
 }
 
@@ -468,6 +766,24 @@ mod tests {
         .unwrap();
     }
 
+    fn agent_pane(cwd: &Path) -> Pane {
+        Pane {
+            agent: Some("claude".into()),
+            account: None,
+            model: None,
+            effort: None,
+            context_pct: None,
+            cwd: Some(cwd.to_string_lossy().into_owned()),
+            branch: None,
+            state: "working".into(),
+            since: 1,
+        }
+    }
+
+    fn git(cwd: &Path, args: &[&str]) -> Vec<u8> {
+        run_git(cwd, args).expect("git command should complete")
+    }
+
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn layout() -> Value {
@@ -491,7 +807,7 @@ mod tests {
         fs::write(dir.join("2.json"), "{").unwrap();
         write_pane(&dir, 9, "waiting", 1_699_999_000);
         let panes = read_panes(&dir, &BTreeSet::from([1, 2]), &BTreeMap::new());
-        let payload = state_payload(&panes);
+        let payload = state_payload(&panes, &[]);
         assert_eq!(payload["waiting"], json!([1]));
         assert_eq!(payload["panes"]["1"]["agent"], "claude");
         assert_eq!(payload["panes"]["1"]["context_pct"], 42.5);
@@ -686,5 +1002,148 @@ mod tests {
                 )),
             ]
         );
+    }
+
+    #[test]
+    fn collisions_notify_once_publish_and_clear_when_resolved() {
+        let root = tmp();
+        let repo = root.join("repo");
+        let second = root.join("second-worktree");
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "--quiet"]);
+        git(&repo, &["config", "user.name", "Term Test"]);
+        git(
+            &repo,
+            &["config", "user.email", "term-test@example.invalid"],
+        );
+        fs::write(repo.join("shared.rs"), "base\n").unwrap();
+        git(&repo, &["add", "shared.rs"]);
+        git(&repo, &["commit", "--quiet", "-m", "base"]);
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                "second",
+                second.to_str().unwrap(),
+            ],
+        );
+        fs::write(repo.join("shared.rs"), "main edit\n").unwrap();
+        fs::write(second.join("shared.rs"), "second edit\n").unwrap();
+
+        let panes = BTreeMap::from([(1, agent_pane(&repo)), (2, agent_pane(&second))]);
+        let shared = Arc::new(Mutex::new(Shared {
+            panes,
+            locations: HashMap::from([
+                (1, PaneLocation { shell: true }),
+                (2, PaneLocation { shell: true }),
+            ]),
+            ..Shared::default()
+        }));
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wake_count = wakes.clone();
+        let waker = Waker::new(move || {
+            wake_count.fetch_add(1, Ordering::SeqCst);
+        });
+        let mut module = AgentsModule {
+            shared: shared.clone(),
+            monitor: None,
+        };
+
+        update_collisions(&shared, &waker);
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        let mut cx = Ctx::new(None, false, Waker::new(|| {}));
+        module.on_bus(
+            &BusEvent {
+                name: "app.sync".into(),
+                payload: Value::Null,
+            },
+            &mut cx,
+        );
+        let effects = cx.take_effects();
+        let [
+            Effect::Publish(event),
+            Effect::Notify {
+                slot: Some(SlotId(1)),
+                ..
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("expected state publish and one notification");
+        };
+        assert_eq!(
+            event.payload["collisions"],
+            json!([{"path": "shared.rs", "slots": [1, 2]}])
+        );
+
+        update_collisions(&shared, &waker);
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        let mut cx = Ctx::new(None, false, Waker::new(|| {}));
+        module.on_bus(
+            &BusEvent {
+                name: "app.sync".into(),
+                payload: Value::Null,
+            },
+            &mut cx,
+        );
+        assert!(cx.take_effects().is_empty());
+
+        git(&second, &["restore", "shared.rs"]);
+        update_collisions(&shared, &waker);
+        let mut cx = Ctx::new(None, false, Waker::new(|| {}));
+        module.on_bus(
+            &BusEvent {
+                name: "app.sync".into(),
+                payload: Value::Null,
+            },
+            &mut cx,
+        );
+        let effects = cx.take_effects();
+        let [Effect::Publish(event)] = effects.as_slice() else {
+            panic!("expected collision state to clear");
+        };
+        assert_eq!(event.payload["collisions"], json!([]));
+
+        fs::write(repo.join("one.rs"), "one\n").unwrap();
+        fs::write(second.join("two.rs"), "two\n").unwrap();
+        update_collisions(&shared, &waker);
+        assert!(shared.lock().unwrap().collisions.is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn idle_and_single_pane_per_repository_do_not_launch_git() {
+        let root = tmp();
+        let first = root.join("first");
+        let second = root.join("second");
+        fs::create_dir_all(first.join(".git")).unwrap();
+        fs::create_dir_all(second.join(".git")).unwrap();
+        let panes = BTreeMap::from([(1, agent_pane(&first)), (2, agent_pane(&second))]);
+        let calls = AtomicUsize::new(0);
+        assert!(
+            scan_collisions_with(&BTreeMap::new(), |_, _| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                None
+            })
+            .is_empty()
+        );
+        assert!(
+            scan_collisions_with(&panes, |_, _| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                None
+            })
+            .is_empty()
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn external_command_timeout_kills_the_child() {
+        let mut command = ProcessCommand::new("sh");
+        command.args(["-c", "exec sleep 5"]).stdout(Stdio::piped());
+        assert!(run_with_timeout(command, Duration::from_millis(50), 32).is_none());
     }
 }
