@@ -29,6 +29,7 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 | Tope de uso | sin tope para codex y agy; claude mantiene la guardia de 5 h de la skill |
 | Modelos | codex `gpt-6-luna` esfuerzo `high`; agy `gemini-4-hydrogen-high`. Subir a `gemini-4-neon-high` (agy) o `xhigh` (codex) en encargos difíciles (render/wgpu, VT, PTY) o si no pasan verificación; Argon solo como reserva si se agota el 5 h de Gemini. Se fija en `.agentbus/config.json`. Prueba de coste: misma tarea, 13/13 los tres; Hydrogen ≈0,13 % semanal y 67 s, Neon ≈0,21 % y 96 s, Argon ≈1 % de su bolsa y 113 s (2026-11-22, n=1) |
 | Contratos `term-core` | aprobados (2026-11-22): `serde_json` en el núcleo, tokens con respaldo a otro token, `cmd` = Super, módulos sin closures, `Stack` con `header` para las pestañas |
+| Agentes en paralelo | los que el orquestador considere necesarios; varias instancias de codex/agy con worktree `<agente>-<n>` (2026-11-23) |
 | Forma de trabajo | plan escrito y aprobado antes de código; contratos de `term-core` revisados por el usuario |
 
 ## Estado
@@ -50,6 +51,7 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 - 2026-11-23: Alacritty 0.17.0 instalado. cat 100 MB, 3 muestras (819aa32): term mediana 899 ms, Alacritty 793 ms → fila P-4.
 - 2026-11-23: L-5 integrado (term-widgets, d463d26): 9 widgets, 12 tests; revisión cruzada codex + verificador sin FALLA.
 - 2026-11-23: L-4 integrado (58840ae): tab.*/pane.*, layout.changed, atajos en term_platform::default_keys(). Revisión de agy + verificador, 2 rondas; en vivo con termctl, [1 | [2/3]] en evidence/claude/l4-panes.png. Capturas: solo `grim -T <stableId>` (con -g sale la pantalla visible del usuario, no el espacio 5) y shell neutra (`env -i`, `PS1='$ '`).
+- 2026-11-23: L-3 integrado (mod-sidebar, 20fdd4c): verificador + revisión de codex; en vivo layout.toggle sidebar por termctl (evidence/claude/l3-sidebar-*.png). Atajo por tecla sin probar en vivo (no se mandan teclas).
 
 ### Cierre de la sesión 2026-11-22 (para retomar)
 - **Hecho**: ola 0 salvo B-4; ola 1 salvo T-9 (`grep` en `BACKLOG.md`: 15/40). `main` en verde (`tools/ci.sh`).

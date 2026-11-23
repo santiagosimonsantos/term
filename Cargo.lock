@@ -1134,6 +1134,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mod-sidebar"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "term-core",
+ "term-widgets",
+]
+
+[[package]]
 name = "mod-tabs"
 version = "0.0.0"
 dependencies = [
@@ -2298,6 +2307,7 @@ name = "term-app"
 version = "0.0.0"
 dependencies = [
  "mod-shell",
+ "mod-sidebar",
  "mod-tabs",
  "serde_json",
  "term-config",

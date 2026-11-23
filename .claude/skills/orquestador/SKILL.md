@@ -22,7 +22,8 @@ Tu papel es **dirigir, no programar**: escribir encargos, lanzar agentes, integr
 ## 2. Lanzar agentes
 
 - Un agente = un encargo `plan/encargos/<ID>.md` (de `_plantilla.md`) con rutas propias + worktree `~/dev/terminal-wt/<agente>` desde `main`. Dos agentes nunca comparten rutas (`ENJAMBRE.md`).
-- Por **olas**: la siguiente no arranca hasta integrar la anterior. Máx. 3 agentes vivos.
+- Por **olas**: la siguiente no arranca hasta integrar la anterior. En paralelo, **los agentes que consideres necesarios** (decisión del usuario, 2026-11-23): el límite real son las rutas disjuntas y los enganches compartidos (`term-app`, `themes/base.toml`, `Cargo.lock`), que van en commits propios.
+- Varias instancias del mismo agente: worktree `~/dev/terminal-wt/<agente>-<n>` y rama `<agente>/<slug>`; el bus guarda una sesión por worktree.
 - Prompt mínimo (todo lo demás está en los ficheros):
   ```
   Eres el agente <NOMBRE> de la terminal. <Nuevo | Retomas <NOMBRE> desde su worktree y NOTAS.md>.
@@ -79,11 +80,13 @@ Mientras no haya remoto (decisión del usuario, `HANDOFF.md`): mismo flujo con `
 | `git stash` en worktree compartido perdió trabajo | nunca `git stash`; commit local |
 | Cifra sin fuente llegó a un compañero | toda cifra con fichero, comando, sha y fecha; si no hay medida, «sin medir» |
 | La herramienta en pruebas mandó teclas a una sesión real | pruebas solo en un `tmux -L at-test` propio, nunca en el servidor tmux del usuario |
+| Con dos codex vivos, uno leyó la bandeja compartida y contestó el encargo del otro | bandeja y cursor por worktree (`bus ask --cwd`); un worktree viejo coge el arreglo al mezclar `main` |
+| `grim -g` capturó la pantalla visible del usuario en vez del espacio 5 | capturas solo con `grim -T <stableId>` y shell neutra |
 
 ## 8. Agentes externos: codex y agy
 
 - Son el `agente` por defecto: cada encargo va a uno de ellos según `plan/BACKLOG.md` (columna Dueño). Los subagentes `agente` de Claude quedan para arreglos pequeños o cuando codex/agy estén caídos.
-- Lanzar: crea el worktree `~/dev/terminal-wt/<agente>` desde `main` y manda el prompt mínimo de §2 con
+- Lanzar: crea el worktree `~/dev/terminal-wt/<agente>` (o `<agente>-<n>` si ya hay uno vivo) desde `main` y manda el prompt mínimo de §2 con
   `./bus ask <agente> --from claude --thread <ID> --cwd ~/dev/terminal-wt/<agente> "<prompt>"` en `run_in_background` (tarda minutos). La respuesta llega al bus y a la salida del comando.
 - Seguimiento: `./bus log --thread <ID>` y el bucle de git de §3; no leas `.agentbus/runs/` salvo para depurar un fallo.
 - Revisión cruzada: antes de integrar, el otro agente revisa el rango (`./bus ask <otro> --type review ...` con el encargo y `A..B`) y además pasa el `verificador`. Sus FALLA vuelven al dueño por el bus.

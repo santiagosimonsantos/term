@@ -114,7 +114,7 @@ def save_json(path: Path, data) -> None:
 
 
 def post(frm: str, to: str, body: str, thread: str | None = None,
-         kind: str = "msg", reply_to: int | None = None) -> dict:
+         kind: str = "msg", reply_to: int | None = None, cwd: Path | None = None) -> dict:
     with locked():
         msgs = read_all()
         mid = (msgs[-1]["id"] + 1) if msgs else 1
@@ -128,26 +128,40 @@ def post(frm: str, to: str, body: str, thread: str | None = None,
             "reply_to": reply_to,
             "body": body.rstrip(),
         }
+        if cwd and cwd != ROOT:
+            msg["cwd"] = str(cwd)
         with open(MSGS, "a") as fh:
             fh.write(json.dumps(msg, ensure_ascii=False) + "\n")
     return msg
 
 
-def cursor(agent: str) -> int:
-    try:
-        return int((CURS / agent).read_text().strip() or 0)
-    except FileNotFoundError:
-        return 0
+def instance() -> Path:
+    return Path(os.environ.get("AGENTBUS_CWD", ROOT))
 
 
-def set_cursor(agent: str, mid: int) -> None:
-    (CURS / agent).write_text(str(mid))
+def cursor_file(agent: str, cwd: Path) -> Path:
+    return CURS / session_key(agent, cwd).replace("/", "_")
 
 
-def unread(agent: str) -> list[dict]:
-    c = cursor(agent)
+def cursor(agent: str, cwd: Path = ROOT) -> int:
+    for f in (cursor_file(agent, cwd), CURS / agent):
+        try:
+            return int(f.read_text().strip() or 0)
+        except FileNotFoundError:
+            pass
+    return 0
+
+
+def set_cursor(agent: str, mid: int, cwd: Path = ROOT) -> None:
+    cursor_file(agent, cwd).write_text(str(mid))
+
+
+def unread(agent: str, cwd: Path = ROOT) -> list[dict]:
+    """Messages for one instance: those sent to its worktree plus those sent to no worktree."""
+    c = cursor(agent, cwd)
     return [m for m in read_all()
-            if m["id"] > c and m["from"] != agent and m["to"] in (agent, BROADCAST)]
+            if m["id"] > c and m["from"] != agent and m["to"] in (agent, BROADCAST)
+            and m.get("cwd") in (None, str(cwd))]
 
 
 def fmt(m: dict) -> str:
@@ -200,7 +214,7 @@ def run_agent(agent: str, prompt: str, cwd: Path) -> tuple[str, str | None, Path
     stamp = time.strftime("%Y%m%d-%H%M%S")
     log = RUNS / f"{stamp}-{agent}-{uuid.uuid4().hex[:6]}.log"
     env = dict(os.environ, AGENTBUS_DEPTH=str(int(os.environ.get("AGENTBUS_DEPTH", "0")) + 1),
-               AGENTBUS_ROOT=str(ROOT), AGENTBUS_SELF=agent)
+               AGENTBUS_ROOT=str(ROOT), AGENTBUS_SELF=agent, AGENTBUS_CWD=str(cwd))
 
     if agent == "codex":
         # solo flags válidos tanto para `exec` como para `exec resume` (-c, -m, --skip-git-repo-check...)
@@ -248,7 +262,7 @@ def wake(agent: str, reply_to: dict, cwd: Path = ROOT) -> dict:
     depth = int(os.environ.get("AGENTBUS_DEPTH", "0"))
     if depth >= MAX_DEPTH:
         raise RuntimeError(f"profundidad máxima de anidamiento ({MAX_DEPTH}) alcanzada; usa `bus send` en su lugar")
-    msgs = unread(agent)
+    msgs = unread(agent, cwd)
     if not msgs:
         msgs = [reply_to]
     reply, sid, log = run_agent(agent, build_prompt(agent, msgs, reply_to, cwd), cwd)
@@ -257,7 +271,7 @@ def wake(agent: str, reply_to: dict, cwd: Path = ROOT) -> dict:
         if sid:
             sessions[session_key(agent, cwd)] = sid
             save_json(SESS, sessions)
-        set_cursor(agent, max(m["id"] for m in msgs))
+        set_cursor(agent, max(m["id"] for m in msgs), cwd)
     return post(agent, reply_to["from"], reply or "(sin respuesta)", thread=reply_to["thread"],
                 kind="reply", reply_to=reply_to["id"]) | {"log": str(log)}
 
@@ -329,28 +343,29 @@ def main() -> None:
         print(f"enviado #{m['id']} ({m['from']} -> {m['to']}, hilo {m['thread']})")
 
     elif args.cmd == "ask":
-        m = post(args.frm or default_from(), args.agent, body_arg(args.text), args.thread, args.type)
+        m = post(args.frm or default_from(), args.agent, body_arg(args.text), args.thread, args.type,
+                 cwd=workdir(args.cwd))
         print(f"enviado #{m['id']} -> {args.agent}; esperando respuesta...", file=sys.stderr)
         r = wake(args.agent, m, workdir(args.cwd))
         print(fmt(r), end="")
         print(f"(log: {r['log']})", file=sys.stderr)
 
     elif args.cmd == "wake":
-        pending = unread(args.agent)
+        pending = unread(args.agent, workdir(args.cwd))
         if not pending:
             sys.exit(f"{args.agent} no tiene mensajes pendientes")
         r = wake(args.agent, pending[-1], workdir(args.cwd))
         print(fmt(r), end="")
 
     elif args.cmd == "inbox":
-        msgs = unread(args.agent)
+        msgs = unread(args.agent, instance())
         for m in msgs:
             print(fmt(m))
         if not msgs:
             print("(sin mensajes nuevos)")
         elif not args.peek:
             with locked():
-                set_cursor(args.agent, msgs[-1]["id"])
+                set_cursor(args.agent, msgs[-1]["id"], instance())
 
     elif args.cmd == "log":
         msgs = read_all()

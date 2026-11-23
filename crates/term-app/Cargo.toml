@@ -18,8 +18,10 @@ term-render = { path = "../term-render" }
 wgpu = "25"
 mod-shell = { path = "../../modules/mod-shell", optional = true }
 mod-tabs = { path = "../../modules/mod-tabs", optional = true }
+mod-sidebar = { path = "../../modules/mod-sidebar", optional = true }
 
 [features]
-default = ["mod-shell", "mod-tabs"]
+default = ["mod-shell", "mod-tabs", "sidebar"]
 mod-shell = ["dep:mod-shell"]
 mod-tabs = ["dep:mod-tabs"]
+sidebar = ["dep:mod-sidebar"]

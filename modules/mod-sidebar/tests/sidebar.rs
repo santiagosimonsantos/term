@@ -1,0 +1,399 @@
+use std::collections::HashMap;
+
+use mod_sidebar::SidebarModule;
+use serde_json::{Value, json};
+use term_core::{
+    BusEvent, Color, Command, Component, Ctx, Effect, Event, Handled, Mods, Module, MouseButton,
+    MouseEvent, MouseKind, Point, Prim, Rect, Registry, Scene, ScrollUnit, SlotId, Theme,
+    ThemeValue, Waker,
+};
+use term_widgets::TextMetrics;
+
+fn c(r: u8, g: u8, b: u8) -> Color {
+    Color::rgb8(r, g, b)
+}
+
+fn test_theme(reg: &Registry) -> Theme {
+    let entries: &[(&str, ThemeValue)] = &[
+        ("ui.bg", ThemeValue::Color(c(16, 16, 18))),
+        ("ui.fg", ThemeValue::Color(c(214, 214, 214))),
+        ("ui.surface", ThemeValue::Color(c(22, 22, 26))),
+        ("ui.muted", ThemeValue::Color(c(122, 127, 138))),
+        ("ui.accent", ThemeValue::Color(c(245, 169, 127))),
+        ("ui.sidebar.bg", ThemeValue::Color(c(20, 20, 23))),
+        ("ui.sidebar.fg", ThemeValue::Color(c(192, 192, 192))),
+        ("ui.sidebar.opacity", ThemeValue::Number(1.0)),
+        ("ui.border.idle", ThemeValue::Color(c(42, 42, 48))),
+        ("ui.border.focus", ThemeValue::Color(c(245, 169, 127))),
+        ("ui.tab.active", ThemeValue::Color(c(30, 30, 36))),
+        ("ui.tab.idle", ThemeValue::Color(c(20, 20, 23))),
+        ("ui.tab.fg", ThemeValue::Color(c(122, 127, 138))),
+        ("ui.tab.active_fg", ThemeValue::Color(c(220, 225, 230))),
+        ("agents.state.working", ThemeValue::Color(c(97, 175, 239))),
+    ];
+    let map: HashMap<String, ThemeValue> =
+        entries.iter().map(|&(k, v)| (k.to_string(), v)).collect();
+    Theme::new(map, &reg.tokens)
+}
+
+fn setup() -> (Box<dyn Component>, Registry, Theme) {
+    let mut mod_sidebar = SidebarModule;
+    let mut reg = Registry::default();
+    mod_sidebar.register(&mut reg.for_module(0, mod_sidebar.name()));
+    let mut cx = Ctx::new(Some(SlotId(9)), false, Waker::new(|| {}));
+    let comp = mod_sidebar
+        .create(
+            "sidebar",
+            &json!({ "cell_width": 8.0, "cell_height": 16.0 }),
+            &mut cx,
+        )
+        .expect("sidebar component");
+    let theme = test_theme(&reg);
+    (comp, reg, theme)
+}
+
+fn send_layout(comp: &mut dyn Component, payload: Value) {
+    let mut cx = Ctx::new(Some(SlotId(9)), false, Waker::new(|| {}));
+    let handled = comp.on_event(
+        &Event::Bus(BusEvent {
+            name: "layout.changed".into(),
+            payload,
+        }),
+        &mut cx,
+    );
+    assert_eq!(handled, Handled::Yes);
+}
+
+fn assert_scene_within(scene: &Scene, area: Rect, metrics: TextMetrics) {
+    let eps = 0.01;
+    for prim in &scene.prims {
+        match prim {
+            Prim::Rect { rect, .. } => {
+                assert!(rect.x >= area.x - eps && rect.y >= area.y - eps);
+                assert!(rect.x + rect.w <= area.x + area.w + eps);
+                assert!(rect.y + rect.h <= area.y + area.h + eps);
+            }
+            Prim::Line { from, to, .. } => {
+                assert!(from.x >= area.x - eps && from.x <= area.x + area.w + eps);
+                assert!(to.x >= area.x - eps && to.x <= area.x + area.w + eps);
+                assert!(from.y >= area.y - eps && from.y <= area.y + area.h + eps);
+                assert!(to.y >= area.y - eps && to.y <= area.y + area.h + eps);
+            }
+            Prim::Text { pos, text, style } => {
+                let scale = style.size / metrics.font_size();
+                let cw = metrics.cell_width * scale;
+                let th = metrics.cell_height * scale;
+                let tw = text.chars().count() as f32 * cw;
+                assert!(pos.x >= area.x - eps && pos.x + tw <= area.x + area.w + eps);
+                assert!(pos.y >= area.y - eps && pos.y + th <= area.y + area.h + eps);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn click_at(comp: &mut dyn Component, pos: Point) -> Vec<Command> {
+    let mut cx = Ctx::new(Some(SlotId(9)), true, Waker::new(|| {}));
+    comp.on_event(
+        &Event::Mouse(MouseEvent {
+            pos,
+            kind: MouseKind::Down(MouseButton::Left),
+            mods: Mods::NONE,
+        }),
+        &mut cx,
+    );
+    cx.take_effects()
+        .into_iter()
+        .filter_map(|e| match e {
+            Effect::Run(cmd) => Some(cmd),
+            _ => None,
+        })
+        .collect()
+}
+
+fn wheel(comp: &mut dyn Component, dy: f32) {
+    let mut cx = Ctx::new(Some(SlotId(9)), false, Waker::new(|| {}));
+    let handled = comp.on_event(
+        &Event::Mouse(MouseEvent {
+            pos: Point::new(20.0, 20.0),
+            kind: MouseKind::Wheel {
+                dx: 0.0,
+                dy,
+                unit: ScrollUnit::Lines,
+            },
+            mods: Mods::NONE,
+        }),
+        &mut cx,
+    );
+    assert_eq!(handled, Handled::Yes);
+}
+
+#[test]
+fn tokens_resolve_against_ui_sidebar_fallbacks_without_missing() {
+    let (_, reg, theme) = setup();
+    assert!(theme.missing(&reg.tokens).is_empty());
+    assert_eq!(theme.color("sidebar.bg"), theme.color("ui.sidebar.bg"));
+    assert_eq!(theme.color("sidebar.fg"), theme.color("ui.sidebar.fg"));
+}
+
+#[test]
+fn renders_focused_highlight_type_badge_and_truncates_long_titles() {
+    let (mut comp, _, theme) = setup();
+    let metrics = TextMetrics::new(8.0, 16.0);
+    let area = Rect::new(8.0, 8.0, 200.0, 300.0);
+    send_layout(
+        comp.as_mut(),
+        json!({
+            "tabs": [
+                {
+                    "active": true,
+                    "title": "Very Long Focused Tab Title That Overflows",
+                    "panes": [
+                        {
+                            "slot": 1,
+                            "kind": "shell",
+                            "title": "Very Long Focused Pane Title That Overflows",
+                            "focused": true
+                        },
+                        {
+                            "slot": 2,
+                            "kind": "shell",
+                            "title": "idle pane",
+                            "focused": false
+                        }
+                    ]
+                }
+            ],
+            "zones": [{ "name": "sidebar", "visible": true }]
+        }),
+    );
+
+    let mut scene = Scene::default();
+    comp.draw(area, &mut scene, &theme);
+    assert!(!comp.damaged());
+    assert_scene_within(&scene, area, metrics);
+
+    assert!(scene.prims.iter().any(|p| {
+        matches!(p, Prim::Rect { fill, .. } if *fill == theme.color("ui.tab.active"))
+    }));
+    assert!(scene.prims.iter().any(|p| {
+        matches!(p, Prim::Text { style, .. } if style.color == theme.color("ui.tab.active_fg"))
+    }));
+    assert!(
+        scene
+            .prims
+            .iter()
+            .any(|p| { matches!(p, Prim::Text { text, .. } if text == "shell") })
+    );
+    assert!(
+        scene
+            .prims
+            .iter()
+            .any(|p| { matches!(p, Prim::Text { text, .. } if text.ends_with('…')) })
+    );
+}
+
+#[test]
+fn clicking_pane_emits_focus_and_tab_select_only_for_other_tabs() {
+    let (mut comp, _, theme) = setup();
+    let area = Rect::new(8.0, 8.0, 220.0, 300.0);
+    send_layout(
+        comp.as_mut(),
+        json!({
+            "tabs": [
+                {
+                    "active": true,
+                    "title": "first",
+                    "panes": [
+                        { "slot": 10, "kind": "shell", "title": "main", "focused": true }
+                    ]
+                },
+                {
+                    "active": false,
+                    "title": "second",
+                    "panes": [
+                        { "slot": 21, "kind": "shell", "title": "logs", "focused": false }
+                    ]
+                }
+            ],
+            "zones": []
+        }),
+    );
+
+    let mut scene = Scene::default();
+    comp.draw(area, &mut scene, &theme);
+
+    let text_pos = |needle: &str| {
+        scene
+            .prims
+            .iter()
+            .find_map(|p| match p {
+                Prim::Text { pos, text, .. } if text == needle => {
+                    Some(Point::new(pos.x - area.x + 4.0, pos.y - area.y + 4.0))
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+
+    assert_eq!(
+        click_at(comp.as_mut(), text_pos("main")),
+        vec![Command::parse("pane.focus 10").unwrap()]
+    );
+    assert_eq!(
+        click_at(comp.as_mut(), text_pos("logs")),
+        vec![
+            Command::parse("tab.select 2").unwrap(),
+            Command::parse("pane.focus 21").unwrap(),
+        ]
+    );
+}
+
+#[test]
+fn hundred_panes_scroll_with_wheel_and_click_hits_scrolled_item() {
+    let (mut comp, _, theme) = setup();
+    let metrics = TextMetrics::new(8.0, 16.0);
+    let area = Rect::new(0.0, 0.0, 240.0, 220.0);
+    let panes: Vec<Value> = (1..=100)
+        .map(|i| {
+            json!({
+                "slot": i,
+                "kind": "shell",
+                "title": format!("pane-{i:03}"),
+                "focused": i == 1,
+            })
+        })
+        .collect();
+    send_layout(
+        comp.as_mut(),
+        json!({
+            "tabs": [{ "active": true, "title": "many", "panes": panes }],
+            "zones": []
+        }),
+    );
+
+    let mut top_scene = Scene::default();
+    comp.draw(area, &mut top_scene, &theme);
+    assert_scene_within(&top_scene, area, metrics);
+    assert!(
+        top_scene
+            .prims
+            .iter()
+            .any(|p| matches!(p, Prim::Text { text, .. } if text == "pane-001"))
+    );
+    assert!(
+        !top_scene
+            .prims
+            .iter()
+            .any(|p| matches!(p, Prim::Text { text, .. } if text == "pane-100"))
+    );
+
+    wheel(comp.as_mut(), -95.0);
+    assert!(comp.damaged());
+
+    let mut bottom_scene = Scene::default();
+    comp.draw(area, &mut bottom_scene, &theme);
+    assert_scene_within(&bottom_scene, area, metrics);
+    assert!(
+        !bottom_scene
+            .prims
+            .iter()
+            .any(|p| matches!(p, Prim::Text { text, .. } if text == "pane-001"))
+    );
+    let pos_100 = bottom_scene
+        .prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Text { pos, text, .. } if text == "pane-100" => {
+                Some(Point::new(pos.x + 4.0, pos.y + 4.0))
+            }
+            _ => None,
+        })
+        .expect("pane-100 visible after scrolling down");
+    assert_eq!(
+        click_at(comp.as_mut(), pos_100),
+        vec![Command::parse("pane.focus 100").unwrap()]
+    );
+
+    wheel(comp.as_mut(), 500.0);
+    let mut back_scene = Scene::default();
+    comp.draw(area, &mut back_scene, &theme);
+    assert!(
+        back_scene
+            .prims
+            .iter()
+            .any(|p| matches!(p, Prim::Text { text, .. } if text == "pane-001"))
+    );
+}
+
+#[test]
+fn identical_layout_changed_keeps_damaged_false_after_draw() {
+    let (mut comp, _, theme) = setup();
+    let payload = json!({
+        "tabs": [
+            {
+                "active": true,
+                "title": "main",
+                "panes": [
+                    { "slot": 1, "kind": "shell", "title": "zsh", "focused": true }
+                ]
+            }
+        ],
+        "zones": [{ "name": "sidebar", "visible": true }]
+    });
+    send_layout(comp.as_mut(), payload.clone());
+
+    let mut scene = Scene::default();
+    comp.draw(Rect::new(0.0, 0.0, 220.0, 200.0), &mut scene, &theme);
+    assert!(!comp.damaged());
+
+    send_layout(comp.as_mut(), payload);
+    assert!(!comp.damaged());
+}
+
+#[test]
+fn clicking_inactive_tab_header_emits_tab_select() {
+    let (mut comp, _, theme) = setup();
+    let area = Rect::new(8.0, 8.0, 220.0, 300.0);
+    send_layout(
+        comp.as_mut(),
+        json!({
+            "tabs": [
+                {
+                    "active": true,
+                    "title": "first",
+                    "panes": [
+                        { "slot": 10, "kind": "shell", "title": "main", "focused": true }
+                    ]
+                },
+                {
+                    "active": false,
+                    "title": "second",
+                    "panes": [
+                        { "slot": 21, "kind": "shell", "title": "logs", "focused": false }
+                    ]
+                }
+            ],
+            "zones": []
+        }),
+    );
+
+    let mut scene = Scene::default();
+    comp.draw(area, &mut scene, &theme);
+
+    let pos_second = scene
+        .prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Text { pos, text, .. } if text == "2 · second" => {
+                Some(Point::new(pos.x - area.x + 4.0, pos.y - area.y + 4.0))
+            }
+            _ => None,
+        })
+        .expect("inactive tab header visible");
+
+    assert_eq!(
+        click_at(comp.as_mut(), pos_second),
+        vec![Command::parse("tab.select 2").unwrap()]
+    );
+}
