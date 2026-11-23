@@ -27,7 +27,8 @@ pub struct Sources {
 pub(crate) enum SourceKind {
     Claude { account: String },
     Codex,
-    Agy,
+    AgyTranscript,
+    AgyFallback,
 }
 
 impl SourceKind {
@@ -35,14 +36,14 @@ impl SourceKind {
         match self {
             Self::Claude { .. } => Agent::Claude,
             Self::Codex => Agent::Codex,
-            Self::Agy => Agent::Agy,
+            Self::AgyTranscript | Self::AgyFallback => Agent::Agy,
         }
     }
 
     fn account(&self) -> Option<&str> {
         match self {
             Self::Claude { account } => Some(account.as_str()),
-            Self::Codex | Self::Agy => None,
+            Self::Codex | Self::AgyTranscript | Self::AgyFallback => None,
         }
     }
 }
@@ -90,6 +91,33 @@ fn merge_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ClaudeMsg {
+    pub(crate) day: i32,
+    pub(crate) hour: u8,
+    pub(crate) weekday: u8,
+    pub(crate) model: String,
+    pub(crate) input: u64,
+    pub(crate) cached_input: u64,
+    pub(crate) output: u64,
+}
+
+impl ClaudeMsg {
+    fn weight(&self) -> (u64, u64, u64, u64) {
+        let total = self
+            .input
+            .saturating_add(self.cached_input)
+            .saturating_add(self.output);
+        (total, self.output, self.input, self.cached_input)
+    }
+}
+
+fn keep_larger_msg(slot: &mut ClaudeMsg, candidate: ClaudeMsg) {
+    if candidate.weight() > slot.weight() {
+        *slot = candidate;
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CodexTotals {
     pub(crate) input: u64,
@@ -108,7 +136,7 @@ pub(crate) struct FileState {
     pub(crate) last_ts: Option<i64>,
     pub(crate) task_bucket: Option<(i32, u8, u8)>,
     pub(crate) task_committed: bool,
-    pub(crate) seen_ids: HashSet<String>,
+    pub(crate) claude_msgs: BTreeMap<String, ClaudeMsg>,
     pub(crate) codex_totals: Option<CodexTotals>,
     pub(crate) pending_secs: Vec<(i32, u8, u8, u32)>,
     pub(crate) buckets: BTreeMap<BucketKey, BucketAcc>,
@@ -125,7 +153,7 @@ impl FileState {
             last_ts: None,
             task_bucket: None,
             task_committed: false,
-            seen_ids: HashSet::new(),
+            claude_msgs: BTreeMap::new(),
             codex_totals: None,
             pending_secs: Vec::new(),
             buckets: BTreeMap::new(),
@@ -164,10 +192,8 @@ impl FileState {
         }
         let pending = std::mem::take(&mut self.pending_secs);
         for (day, hour, weekday, secs) in pending {
-            self.bucket_mut(day, hour, weekday, model).agent_secs = self
-                .bucket_mut(day, hour, weekday, model)
-                .agent_secs
-                .saturating_add(secs);
+            let acc = self.bucket_mut(day, hour, weekday, model);
+            acc.agent_secs = acc.agent_secs.saturating_add(secs);
         }
     }
 
@@ -217,6 +243,7 @@ impl FileState {
 
 pub struct Index {
     files: BTreeMap<PathBuf, FileState>,
+    claude_dedup: BTreeMap<(String, String), ClaudeMsg>,
     tz: Tz,
     dirty: bool,
     bytes_read: u64,
@@ -236,12 +263,15 @@ impl Index {
     pub fn load(cache_path: &Path) -> Self {
         let tz = Tz::system();
         let files = cache::load_files(cache_path, tz.signature()).unwrap_or_default();
-        Self {
+        let mut idx = Self {
             files,
+            claude_dedup: BTreeMap::new(),
             tz,
             dirty: false,
             bytes_read: 0,
-        }
+        };
+        idx.rebuild_claude_dedup();
+        idx
     }
 
     pub fn save(&mut self, cache_path: &Path) -> io::Result<()> {
@@ -253,45 +283,66 @@ impl Index {
     fn with_tz(tz: Tz) -> Self {
         Self {
             files: BTreeMap::new(),
+            claude_dedup: BTreeMap::new(),
             tz,
             dirty: false,
             bytes_read: 0,
         }
     }
 
+    fn rebuild_claude_dedup(&mut self) {
+        self.claude_dedup.clear();
+        for state in self.files.values() {
+            let SourceKind::Claude { account } = &state.kind else {
+                continue;
+            };
+            for (id, msg) in &state.claude_msgs {
+                let key = (account.clone(), id.clone());
+                self.claude_dedup
+                    .entry(key)
+                    .and_modify(|existing| keep_larger_msg(existing, msg.clone()))
+                    .or_insert_with(|| msg.clone());
+            }
+        }
+    }
+
     pub fn scan(&mut self, sources: &Sources) -> UsageStats {
         let discovered = discover_files(sources);
         let before_len = self.files.len();
+        let mut changed = false;
         self.files
             .retain(|path, state| discovered.get(path).is_some_and(|kind| *kind == state.kind));
         if self.files.len() != before_len {
-            self.dirty = true;
+            changed = true;
         }
         for (path, kind) in discovered {
-            match &kind {
-                SourceKind::Claude { .. } | SourceKind::Codex => {
-                    self.scan_jsonl(path, kind);
+            let updated = match &kind {
+                SourceKind::Claude { .. } | SourceKind::Codex | SourceKind::AgyTranscript => {
+                    self.scan_jsonl(path, kind)
                 }
-                SourceKind::Agy => {
-                    self.scan_agy_file(path, kind);
-                }
-            }
+                SourceKind::AgyFallback => self.scan_agy_fallback(path, kind),
+            };
+            changed |= updated;
+        }
+        if changed {
+            self.dirty = true;
+            self.rebuild_claude_dedup();
         }
         self.build_stats(now_unix_secs())
     }
 
-    fn scan_jsonl(&mut self, path: PathBuf, kind: SourceKind) {
+    fn scan_jsonl(&mut self, path: PathBuf, kind: SourceKind) -> bool {
         let Ok(meta) = fs::metadata(&path) else {
-            return;
+            return false;
         };
         let len = meta.len();
         let mtime = meta.modified().map(system_time_unix_secs).unwrap_or(0);
         let reset = match self.files.get(&path) {
             Some(existing) if existing.kind == kind => {
-                if existing.offset == len && existing.mtime == mtime {
-                    return;
+                if existing.offset == len {
+                    return false;
                 }
-                len <= existing.offset
+                len < existing.offset
             }
             _ => true,
         };
@@ -336,7 +387,10 @@ impl Index {
                             SourceKind::Codex => {
                                 ingest_codex_line(entry, &value, mtime, &self.tz);
                             }
-                            SourceKind::Agy => {}
+                            SourceKind::AgyTranscript => {
+                                ingest_agy_line(entry, &value, mtime, &self.tz);
+                            }
+                            SourceKind::AgyFallback => {}
                         }
                         pos += read as u64;
                     }
@@ -352,12 +406,12 @@ impl Index {
             entry.offset = pos;
         }
         entry.mtime = mtime;
-        self.dirty = true;
+        true
     }
 
-    fn scan_agy_file(&mut self, path: PathBuf, kind: SourceKind) {
+    fn scan_agy_fallback(&mut self, path: PathBuf, kind: SourceKind) -> bool {
         let Ok(meta) = fs::metadata(&path) else {
-            return;
+            return false;
         };
         let mut effective_mtime = meta.modified().map(system_time_unix_secs).unwrap_or(0);
         let wal_path = PathBuf::from(format!("{}-wal", path.display()));
@@ -375,7 +429,7 @@ impl Index {
             && existing.kind == kind
             && existing.mtime == effective_mtime
         {
-            return;
+            return false;
         }
         let is_new = !self.files.contains_key(&path);
         let entry = self
@@ -405,7 +459,7 @@ impl Index {
             entry.last_ts = Some(effective_mtime);
             entry.mtime = effective_mtime;
         }
-        self.dirty = true;
+        true
     }
 
     fn build_stats(&self, now_secs: i64) -> UsageStats {
@@ -444,6 +498,20 @@ impl Index {
                     entry.agent_secs = entry.agent_secs.saturating_add(secs);
                 }
             }
+        }
+        for ((account, _), msg) in &self.claude_dedup {
+            let entry = agg
+                .entry((
+                    msg.day,
+                    msg.hour,
+                    msg.weekday,
+                    Agent::Claude,
+                    Some(account.clone()),
+                    msg.model.clone(),
+                ))
+                .or_default();
+            entry.add_tokens(msg.input, msg.cached_input, msg.output);
+            entry.turns = entry.turns.saturating_add(1);
         }
         let rows: Vec<Row> = agg
             .into_iter()
@@ -492,14 +560,6 @@ fn ingest_claude_line(state: &mut FileState, value: &Value, fallback_ts: i64, tz
     let Some(usage) = message.get("usage").and_then(Value::as_object) else {
         return;
     };
-    if let Some(id) = message
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        && !state.seen_ids.insert(id.to_owned())
-    {
-        return;
-    }
     let input = usage
         .get("input_tokens")
         .and_then(Value::as_u64)
@@ -512,6 +572,7 @@ fn ingest_claude_line(state: &mut FileState, value: &Value, fallback_ts: i64, tz
         .get("cache_creation_input_tokens")
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    let cached_input = cache_read.saturating_add(cache_creation);
     let output = usage
         .get("output_tokens")
         .and_then(Value::as_u64)
@@ -524,8 +585,29 @@ fn ingest_claude_line(state: &mut FileState, value: &Value, fallback_ts: i64, tz
         .or_else(|| state.model.clone())
         .unwrap_or_default();
     let (day, hour, weekday) = tz.local_bucket(ts);
+    if let Some(id) = message
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        let candidate = ClaudeMsg {
+            day,
+            hour,
+            weekday,
+            model,
+            input,
+            cached_input,
+            output,
+        };
+        state
+            .claude_msgs
+            .entry(id.to_owned())
+            .and_modify(|existing| keep_larger_msg(existing, candidate.clone()))
+            .or_insert(candidate);
+        return;
+    }
     let acc = state.bucket_mut(day, hour, weekday, &model);
-    acc.add_tokens(input, cache_read.saturating_add(cache_creation), output);
+    acc.add_tokens(input, cached_input, output);
     acc.turns = acc.turns.saturating_add(1);
 }
 
@@ -631,6 +713,41 @@ fn ingest_codex_line(state: &mut FileState, value: &Value, fallback_ts: i64, tz:
     acc.turns = acc.turns.saturating_add(1);
 }
 
+fn ingest_agy_line(state: &mut FileState, value: &Value, fallback_ts: i64, tz: &Tz) {
+    let ts = value
+        .get("created_at")
+        .and_then(parse_timestamp_secs)
+        .or(state.last_ts)
+        .unwrap_or(fallback_ts);
+    if let Some(model) = value
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        state.set_model(model.to_owned());
+    }
+    if value.get("created_at").is_some() {
+        state.record_timestamp(ts, tz);
+    }
+    let input = value.get("input_tokens").and_then(Value::as_u64);
+    let cached = value.get("cache_read_tokens").and_then(Value::as_u64);
+    let output = value.get("output_tokens").and_then(Value::as_u64);
+    if input.is_none() && cached.is_none() && output.is_none() {
+        return;
+    }
+    let model = value
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| state.model.clone())
+        .unwrap_or_default();
+    let (day, hour, weekday) = tz.local_bucket(ts);
+    let acc = state.bucket_mut(day, hour, weekday, &model);
+    acc.add_tokens(input.unwrap_or(0), cached.unwrap_or(0), output.unwrap_or(0));
+    acc.turns = acc.turns.saturating_add(1);
+}
+
 fn discover_files(sources: &Sources) -> BTreeMap<PathBuf, SourceKind> {
     let mut out = BTreeMap::new();
     for (account, dir) in &sources.claude {
@@ -660,27 +777,54 @@ fn discover_files(sources: &Sources) -> BTreeMap<PathBuf, SourceKind> {
             collect_jsonl(&dir, &SourceKind::Codex, &mut out);
         }
     }
-    if let Some(agy_dir) = &sources.agy
-        && agy_dir.is_dir()
-        && let Ok(entries) = fs::read_dir(agy_dir)
+    if let Some(agy_root) = &sources.agy
+        && agy_root.is_dir()
     {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
+        let mut transcript_ids = HashSet::new();
+        let brain = agy_root.join("brain");
+        if brain.is_dir()
+            && let Ok(entries) = fs::read_dir(&brain)
+        {
+            for entry in entries.flatten() {
+                let conv_dir = entry.path();
+                if !conv_dir.is_dir() {
+                    continue;
+                }
+                let transcript = conv_dir.join(".system_generated/logs/transcript.jsonl");
+                if transcript.is_file() {
+                    if let Some(id) = conv_dir.file_name().and_then(|n| n.to_str()) {
+                        transcript_ids.insert(id.to_owned());
+                    }
+                    out.insert(transcript, SourceKind::AgyTranscript);
+                }
             }
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if name.starts_with('.')
-                || name.ends_with("-wal")
-                || name.ends_with("-shm")
-                || name.ends_with("-journal")
-                || name.ends_with(".tmp")
-            {
-                continue;
+        }
+        let convs = agy_root.join("conversations");
+        if convs.is_dir()
+            && let Ok(entries) = fs::read_dir(&convs)
+        {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if name.starts_with('.')
+                    || name.ends_with("-wal")
+                    || name.ends_with("-shm")
+                    || name.ends_with("-journal")
+                    || name.ends_with(".tmp")
+                {
+                    continue;
+                }
+                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                if !stem.is_empty() && transcript_ids.contains(stem) {
+                    continue;
+                }
+                out.insert(path, SourceKind::AgyFallback);
             }
-            out.insert(path, SourceKind::Agy);
         }
     }
     out
@@ -960,16 +1104,17 @@ mod tests {
         )
         .unwrap();
 
-        let agy_dir = root.join("agy-conv");
-        fs::create_dir_all(&agy_dir).unwrap();
-        fs::write(agy_dir.join("conv-1.db"), b"fake-db").unwrap();
-        fs::write(agy_dir.join("conv-1.db-wal"), b"wal").unwrap();
-        fs::write(agy_dir.join("conv-1.db-shm"), b"shm").unwrap();
+        let agy_root = root.join("agy");
+        let agy_conv = agy_root.join("conversations");
+        fs::create_dir_all(&agy_conv).unwrap();
+        fs::write(agy_conv.join("conv-1.db"), b"fake-db").unwrap();
+        fs::write(agy_conv.join("conv-1.db-wal"), b"wal").unwrap();
+        fs::write(agy_conv.join("conv-1.db-shm"), b"shm").unwrap();
 
         let sources = Sources {
             claude: vec![("work".into(), claude_dir)],
             codex: Some(codex_dir),
-            agy: Some(agy_dir),
+            agy: Some(agy_root),
         };
         let mut index = Index::with_tz(Tz::fixed(3600));
         let stats = index.scan(&sources);
@@ -1021,6 +1166,171 @@ mod tests {
     }
 
     #[test]
+    fn claude_dedup_is_global_per_account_keeps_larger_usage_and_coherently_resets() {
+        let root = temp_dir("claude-global-dedup");
+        let work_dir = root.join("claude-work");
+        let other_dir = root.join("claude-other");
+        let p1 = work_dir.join("projects/a");
+        let p2 = work_dir.join("projects/b");
+        let p3 = other_dir.join("projects/c");
+        fs::create_dir_all(&p1).unwrap();
+        fs::create_dir_all(&p2).unwrap();
+        fs::create_dir_all(&p3).unwrap();
+
+        let f1 = p1.join("s1.jsonl");
+        let f2 = p2.join("s2.jsonl");
+        let f3 = p3.join("s3.jsonl");
+        let msg_small = serde_json::json!({
+            "timestamp": "2026-11-23T10:00:00Z",
+            "message": {
+                "id": "shared_id",
+                "model": "claude-opus-4-6",
+                "usage": {"input_tokens": 100, "output_tokens": 10}
+            }
+        })
+        .to_string()
+            + "\n";
+        let msg_large = serde_json::json!({
+            "timestamp": "2026-11-23T10:00:10Z",
+            "message": {
+                "id": "shared_id",
+                "model": "claude-opus-4-6",
+                "usage": {"input_tokens": 100, "output_tokens": 80}
+            }
+        })
+        .to_string()
+            + "\n";
+        fs::write(&f1, &msg_small).unwrap();
+        fs::write(&f2, &msg_large).unwrap();
+        fs::write(&f3, &msg_small).unwrap();
+
+        let sources = Sources {
+            claude: vec![("work".into(), work_dir), ("other".into(), other_dir)],
+            codex: None,
+            agy: None,
+        };
+        let mut index = Index::with_tz(Tz::fixed(0));
+        let s1 = index.scan(&sources);
+        let work = s1
+            .rows
+            .iter()
+            .find(|r| r.account.as_deref() == Some("work"))
+            .unwrap();
+        let other = s1
+            .rows
+            .iter()
+            .find(|r| r.account.as_deref() == Some("other"))
+            .unwrap();
+        assert_eq!(work.turns, 1);
+        assert_eq!(work.output, Some(80));
+        assert_eq!(other.turns, 1);
+        assert_eq!(other.output, Some(10));
+
+        let msg_bigger = serde_json::json!({
+            "timestamp": "2026-11-23T10:00:20Z",
+            "message": {
+                "id": "shared_id",
+                "model": "claude-opus-4-6",
+                "usage": {"input_tokens": 100, "output_tokens": 150}
+            }
+        })
+        .to_string()
+            + "\n";
+        OpenOptions::new()
+            .append(true)
+            .open(&f1)
+            .unwrap()
+            .write_all(msg_bigger.as_bytes())
+            .unwrap();
+
+        let cache_file = root.join("usage-index.json");
+        let s2 = index.scan(&sources);
+        let work2 = s2
+            .rows
+            .iter()
+            .find(|r| r.account.as_deref() == Some("work"))
+            .unwrap();
+        assert_eq!(work2.turns, 1);
+        assert_eq!(work2.output, Some(150));
+
+        index.save(&cache_file).unwrap();
+        let mut reloaded = Index {
+            files: cache::load_files(&cache_file, index.tz.signature()).unwrap(),
+            claude_dedup: BTreeMap::new(),
+            tz: Tz::fixed(0),
+            dirty: false,
+            bytes_read: 0,
+        };
+        reloaded.rebuild_claude_dedup();
+        let s_reloaded = reloaded.scan(&sources);
+        let work_reloaded = s_reloaded
+            .rows
+            .iter()
+            .find(|r| r.account.as_deref() == Some("work"))
+            .unwrap();
+        assert_eq!(work_reloaded.turns, 1);
+        assert_eq!(work_reloaded.output, Some(150));
+
+        fs::write(&f1, "").unwrap();
+        let s3 = reloaded.scan(&sources);
+        let work3 = s3
+            .rows
+            .iter()
+            .find(|r| r.account.as_deref() == Some("work"))
+            .unwrap();
+        assert_eq!(work3.turns, 1);
+        assert_eq!(work3.output, Some(80));
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn partial_trailing_line_is_not_lost_or_duplicated() {
+        let root = temp_dir("partial-line");
+        let claude_dir = root.join("claude");
+        let proj = claude_dir.join("projects/p");
+        fs::create_dir_all(&proj).unwrap();
+        let file = proj.join("s.jsonl");
+        let full = serde_json::json!({
+            "timestamp": "2026-11-23T10:00:00Z",
+            "message": {
+                "id": "m_half",
+                "model": "claude-sonnet-4-6",
+                "usage": {"input_tokens": 42, "output_tokens": 11}
+            }
+        })
+        .to_string();
+        let split = full.len() / 2;
+        fs::write(&file, &full[..split]).unwrap();
+
+        let sources = Sources {
+            claude: vec![("main".into(), claude_dir)],
+            codex: None,
+            agy: None,
+        };
+        let mut index = Index::with_tz(Tz::fixed(0));
+        let s1 = index.scan(&sources);
+        assert!(s1.rows.is_empty());
+
+        let mut f = OpenOptions::new().append(true).open(&file).unwrap();
+        f.write_all(&full.as_bytes()[split..]).unwrap();
+        f.write_all(b"\n").unwrap();
+
+        let s2 = index.scan(&sources);
+        assert_eq!(s2.rows.len(), 1);
+        assert_eq!(s2.rows[0].turns, 1);
+        assert_eq!(s2.rows[0].input, Some(42));
+        assert_eq!(s2.rows[0].output, Some(11));
+
+        let bytes_after = index.bytes_read;
+        let s3 = index.scan(&sources);
+        assert_eq!(s3.rows, s2.rows);
+        assert_eq!(index.bytes_read, bytes_after);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn incremental_scan_reads_only_appended_bytes_and_resets_when_shrunk() {
         let root = temp_dir("incremental");
         let claude_dir = root.join("claude");
@@ -1049,8 +1359,9 @@ mod tests {
         assert_eq!(s1.rows[0].input, Some(10));
         assert_eq!(index.bytes_read, first.len() as u64);
 
-        let s1_again = index.scan(&sources);
-        assert_eq!(s1_again.rows, s1.rows);
+        index.files.get_mut(&file).unwrap().mtime -= 60;
+        let s1_touched = index.scan(&sources);
+        assert_eq!(s1_touched.rows, s1.rows);
         assert_eq!(index.bytes_read, first.len() as u64);
 
         let second = serde_json::json!({
@@ -1081,10 +1392,12 @@ mod tests {
         index.save(&cache_file).unwrap();
         let mut reloaded = Index {
             files: cache::load_files(&cache_file, index.tz.signature()).unwrap(),
+            claude_dedup: BTreeMap::new(),
             tz: Tz::fixed(0),
             dirty: false,
             bytes_read: 0,
         };
+        reloaded.rebuild_claude_dedup();
         let s_cached = reloaded.scan(&sources);
         assert_eq!(s_cached.rows, s2.rows);
         assert_eq!(reloaded.bytes_read, 0);
@@ -1110,6 +1423,234 @@ mod tests {
         assert_eq!(reloaded.bytes_read, smaller.len() as u64);
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn codex_incremental_scan_reads_only_appended_delta() {
+        let root = temp_dir("codex-inc");
+        let codex_dir = root.join("codex");
+        let sess = codex_dir.join("sessions/2026/11/23");
+        fs::create_dir_all(&sess).unwrap();
+        let file = sess.join("r.jsonl");
+        let part1 = [
+            serde_json::json!({
+                "timestamp": "2026-11-23T14:00:00Z",
+                "type": "turn_context",
+                "payload": {"model": "gpt-5.4"}
+            }),
+            serde_json::json!({
+                "timestamp": "2026-11-23T14:01:00Z",
+                "type": "event_msg",
+                "payload": {
+                    "type": "token_count",
+                    "info": {
+                        "total_token_usage": {
+                            "input_tokens": 400,
+                            "cached_input_tokens": 100,
+                            "output_tokens": 40
+                        }
+                    }
+                }
+            }),
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+            + "\n";
+        fs::write(&file, &part1).unwrap();
+
+        let sources = Sources {
+            claude: Vec::new(),
+            codex: Some(codex_dir),
+            agy: None,
+        };
+        let mut index = Index::with_tz(Tz::fixed(0));
+        let s1 = index.scan(&sources);
+        assert_eq!(s1.rows[0].input, Some(300));
+        assert_eq!(s1.rows[0].cached_input, Some(100));
+        assert_eq!(s1.rows[0].output, Some(40));
+        assert_eq!(s1.rows[0].turns, 1);
+        assert_eq!(index.bytes_read, part1.len() as u64);
+
+        let part2 = serde_json::json!({
+            "timestamp": "2026-11-23T14:02:00Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "total_token_usage": {
+                        "input_tokens": 650,
+                        "cached_input_tokens": 200,
+                        "output_tokens": 90
+                    }
+                }
+            }
+        })
+        .to_string()
+            + "\n";
+        OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .write_all(part2.as_bytes())
+            .unwrap();
+
+        let s2 = index.scan(&sources);
+        assert_eq!(s2.rows[0].input, Some(450));
+        assert_eq!(s2.rows[0].cached_input, Some(200));
+        assert_eq!(s2.rows[0].output, Some(90));
+        assert_eq!(s2.rows[0].turns, 2);
+        assert_eq!(s2.rows[0].agent_secs, 120);
+        assert_eq!(index.bytes_read, (part1.len() + part2.len()) as u64);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn agy_reads_transcript_tokens_incrementally_and_uses_conversations_as_fallback() {
+        let root = temp_dir("agy-transcript");
+        let agy_root = root.join("agy");
+        let logs = agy_root.join("brain/conv-a/.system_generated/logs");
+        let convs = agy_root.join("conversations");
+        fs::create_dir_all(&logs).unwrap();
+        fs::create_dir_all(&convs).unwrap();
+
+        fs::write(convs.join("conv-a.db"), b"db-with-transcript").unwrap();
+        fs::write(convs.join("conv-b.db"), b"db-fallback-only").unwrap();
+
+        let transcript = logs.join("transcript.jsonl");
+        let part1 = [
+            serde_json::json!({
+                "type": "USER_INPUT",
+                "created_at": "2026-11-23T09:00:00Z",
+                "step_index": 0
+            }),
+            serde_json::json!({
+                "type": "PLANNER_RESPONSE",
+                "created_at": "2026-11-23T09:01:00Z",
+                "model": "gemini-3-pro",
+                "input_tokens": 1200,
+                "cache_read_tokens": 800,
+                "output_tokens": 250,
+                "step_index": 1
+            }),
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+            + "\n";
+        fs::write(&transcript, &part1).unwrap();
+
+        let sources = Sources {
+            claude: Vec::new(),
+            codex: None,
+            agy: Some(agy_root),
+        };
+        let mut index = Index::with_tz(Tz::fixed(0));
+        let s1 = index.scan(&sources);
+        let tr_row = s1
+            .rows
+            .iter()
+            .find(|r| r.model == "gemini-3-pro")
+            .expect("transcript row");
+        assert_eq!(tr_row.agent, Agent::Agy);
+        assert_eq!(tr_row.account, None);
+        assert_eq!(tr_row.input, Some(1200));
+        assert_eq!(tr_row.cached_input, Some(800));
+        assert_eq!(tr_row.output, Some(250));
+        assert_eq!(tr_row.turns, 1);
+        assert_eq!(tr_row.tasks, 1);
+        assert_eq!(tr_row.agent_secs, 60);
+
+        let fb_row = s1
+            .rows
+            .iter()
+            .find(|r| r.model.is_empty())
+            .expect("fallback row");
+        assert_eq!(fb_row.agent, Agent::Agy);
+        assert_eq!(fb_row.input, None);
+        assert_eq!(fb_row.cached_input, None);
+        assert_eq!(fb_row.output, None);
+        assert_eq!(fb_row.tasks, 1);
+
+        let part2 = serde_json::json!({
+            "type": "PLANNER_RESPONSE",
+            "created_at": "2026-11-23T09:02:30Z",
+            "model": "gemini-3-pro",
+            "input_tokens": 300,
+            "cache_read_tokens": 200,
+            "output_tokens": 50,
+            "step_index": 2
+        })
+        .to_string()
+            + "\n";
+        OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap()
+            .write_all(part2.as_bytes())
+            .unwrap();
+
+        let s2 = index.scan(&sources);
+        let tr_row2 = s2.rows.iter().find(|r| r.model == "gemini-3-pro").unwrap();
+        assert_eq!(tr_row2.input, Some(1500));
+        assert_eq!(tr_row2.cached_input, Some(1000));
+        assert_eq!(tr_row2.output, Some(300));
+        assert_eq!(tr_row2.turns, 2);
+        assert_eq!(tr_row2.tasks, 1);
+        assert_eq!(tr_row2.agent_secs, 150);
+        assert_eq!(index.bytes_read, (part1.len() + part2.len()) as u64);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn tzif_v2_posix_footer_applies_dst_after_last_transition() {
+        let mut blob = Vec::new();
+        let write_header = |out: &mut Vec<u8>, timecnt: u32, typecnt: u32, charcnt: u32| {
+            out.extend_from_slice(b"TZif2");
+            out.extend_from_slice(&[0u8; 15]);
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&0u32.to_be_bytes());
+            out.extend_from_slice(&timecnt.to_be_bytes());
+            out.extend_from_slice(&typecnt.to_be_bytes());
+            out.extend_from_slice(&charcnt.to_be_bytes());
+        };
+        write_header(&mut blob, 0, 1, 4);
+        blob.extend_from_slice(&3600i32.to_be_bytes());
+        blob.push(0);
+        blob.push(0);
+        blob.extend_from_slice(b"CET\0");
+
+        write_header(&mut blob, 1, 1, 4);
+        let old_transition = tz::parse_iso8601("2020-01-01T00:00:00Z").unwrap();
+        blob.extend_from_slice(&old_transition.to_be_bytes());
+        blob.push(0);
+        blob.extend_from_slice(&3600i32.to_be_bytes());
+        blob.push(0);
+        blob.push(0);
+        blob.extend_from_slice(b"CET\0");
+        blob.extend_from_slice(b"\nCET-1CEST,M3.5.0,M10.5.0/3\n");
+
+        let madrid = tz::parse_tzif(&blob).expect("valid synthetic TZif v2");
+        let winter = tz::parse_iso8601("2040-01-15T12:00:00Z").unwrap();
+        let summer = tz::parse_iso8601("2040-07-15T12:00:00Z").unwrap();
+        let before_spring = tz::parse_iso8601("2040-03-25T00:59:59Z").unwrap();
+        let at_spring = tz::parse_iso8601("2040-03-25T01:00:00Z").unwrap();
+        let before_autumn = tz::parse_iso8601("2040-10-28T00:59:59Z").unwrap();
+        let at_autumn = tz::parse_iso8601("2040-10-28T01:00:00Z").unwrap();
+
+        assert_eq!(madrid.offset_secs(winter), 3600);
+        assert_eq!(madrid.offset_secs(summer), 7200);
+        assert_eq!(madrid.offset_secs(before_spring), 3600);
+        assert_eq!(madrid.offset_secs(at_spring), 7200);
+        assert_eq!(madrid.offset_secs(before_autumn), 7200);
+        assert_eq!(madrid.offset_secs(at_autumn), 3600);
+        assert_eq!(madrid.local_bucket(winter).1, 13);
+        assert_eq!(madrid.local_bucket(summer).1, 14);
     }
 
     #[test]
@@ -1228,7 +1769,7 @@ mod tests {
             claude.push(("default".into(), default_claude));
         }
         let codex_dir = home.join(".codex");
-        let agy_dir = home.join(".gemini/antigravity-cli/conversations");
+        let agy_dir = home.join(".gemini/antigravity-cli");
         let sources = Sources {
             claude,
             codex: codex_dir.is_dir().then_some(codex_dir),

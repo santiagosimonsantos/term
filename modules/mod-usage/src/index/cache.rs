@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Map, Value, json};
 
-use super::{BucketAcc, BucketKey, CodexTotals, FileState, SourceKind};
+use super::{BucketAcc, BucketKey, ClaudeMsg, CodexTotals, FileState, SourceKind};
 
-const CACHE_VERSION: u64 = 1;
+const CACHE_VERSION: u64 = 2;
 static NEXT_TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn load_files(path: &Path, expected_tz: &str) -> Option<BTreeMap<PathBuf, FileState>> {
@@ -66,10 +66,25 @@ fn encode_file_state(state: &FileState) -> Value {
     let (kind_str, account) = match &state.kind {
         SourceKind::Claude { account } => ("claude", Some(account.as_str())),
         SourceKind::Codex => ("codex", None),
-        SourceKind::Agy => ("agy", None),
+        SourceKind::AgyTranscript => ("agy_transcript", None),
+        SourceKind::AgyFallback => ("agy_fallback", None),
     };
-    let mut seen_ids: Vec<&str> = state.seen_ids.iter().map(String::as_str).collect();
-    seen_ids.sort_unstable();
+    let claude_msgs: Vec<Value> = state
+        .claude_msgs
+        .iter()
+        .map(|(id, m)| {
+            json!([
+                id,
+                m.day,
+                m.hour,
+                m.weekday,
+                m.model,
+                m.input,
+                m.cached_input,
+                m.output,
+            ])
+        })
+        .collect();
     let buckets: Vec<Value> = state
         .buckets
         .iter()
@@ -107,7 +122,7 @@ fn encode_file_state(state: &FileState) -> Value {
         "last_ts": state.last_ts,
         "task_bucket": task_bucket,
         "task_committed": state.task_committed,
-        "seen_ids": seen_ids,
+        "claude_msgs": claude_msgs,
         "codex_totals": codex_totals,
         "pending_secs": pending_secs,
         "buckets": buckets,
@@ -120,7 +135,8 @@ fn decode_file_state(v: &Value) -> Option<FileState> {
             account: v.get("account")?.as_str()?.to_owned(),
         },
         "codex" => SourceKind::Codex,
-        "agy" => SourceKind::Agy,
+        "agy_transcript" => SourceKind::AgyTranscript,
+        "agy_fallback" => SourceKind::AgyFallback,
         _ => return None,
     };
     let offset = v.get("offset")?.as_u64()?;
@@ -153,10 +169,25 @@ fn decode_file_state(v: &Value) -> Option<FileState> {
         .get("task_committed")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let mut seen_ids = HashSet::new();
-    if let Some(arr) = v.get("seen_ids").and_then(Value::as_array) {
+    let mut claude_msgs = BTreeMap::new();
+    if let Some(arr) = v.get("claude_msgs").and_then(Value::as_array) {
         for item in arr {
-            seen_ids.insert(item.as_str()?.to_owned());
+            let tuple = item.as_array()?;
+            if tuple.len() != 8 {
+                return None;
+            }
+            claude_msgs.insert(
+                tuple[0].as_str()?.to_owned(),
+                ClaudeMsg {
+                    day: tuple[1].as_i64()? as i32,
+                    hour: tuple[2].as_u64()? as u8,
+                    weekday: tuple[3].as_u64()? as u8,
+                    model: tuple[4].as_str()?.to_owned(),
+                    input: tuple[5].as_u64()?,
+                    cached_input: tuple[6].as_u64()?,
+                    output: tuple[7].as_u64()?,
+                },
+            );
         }
     }
     let codex_totals = match v.get("codex_totals") {
@@ -211,7 +242,7 @@ fn decode_file_state(v: &Value) -> Option<FileState> {
         last_ts,
         task_bucket,
         task_committed,
-        seen_ids,
+        claude_msgs,
         codex_totals,
         pending_secs,
         buckets,
