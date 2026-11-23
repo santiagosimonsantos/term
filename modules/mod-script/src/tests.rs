@@ -180,6 +180,122 @@ fn reload_starts_a_fresh_state_and_asks_for_keys_again() {
 }
 
 #[test]
+fn pcall_inside_loop_cannot_escape_timeout_and_next_command_runs() {
+    let mut f = fixture(
+        "pcall-loop",
+        Some(
+            r#"term.command("bad", "", function()
+  while true do pcall(function() for i = 1, 1e9 do end end) end
+end)
+term.command("ok", "", function()
+  local ok, err = pcall(error, "normal")
+  if not ok and tostring(err):find("normal") then term.run("probe.ping") end
+end)"#,
+        ),
+    );
+    let t = Instant::now();
+    f.run("lua.bad").unwrap();
+    f.run("lua.ok").unwrap();
+    let e = f.effects(2);
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    assert!(
+        matches!(&e[0], Effect::Notify { body, .. } if body.contains("50 ms")),
+        "{e:?}"
+    );
+    assert_eq!(e[1], run("probe.ping"));
+}
+
+#[test]
+fn xpcall_inside_loop_cannot_escape_timeout_and_next_command_runs() {
+    let mut f = fixture(
+        "xpcall-loop",
+        Some(
+            r#"term.command("bad", "", function()
+  while true do
+    xpcall(function() for i = 1, 1e9 do end end, function() while true do end end)
+  end
+end)
+term.command("ok", "", function()
+  local ok, msg = xpcall(function() error("x") end, function(e) return "caught:" .. e end)
+  if not ok and msg:find("caught:") then term.run("probe.ping") end
+end)"#,
+        ),
+    );
+    let t = Instant::now();
+    f.run("lua.bad").unwrap();
+    f.run("lua.ok").unwrap();
+    let e = f.effects(2);
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    assert!(
+        matches!(&e[0], Effect::Notify { body, .. } if body.contains("50 ms")),
+        "{e:?}"
+    );
+    assert_eq!(e[1], run("probe.ping"));
+}
+
+#[test]
+fn infinite_loop_in_on_callback_is_cut_and_next_command_runs() {
+    let mut f = fixture(
+        "on-loop",
+        Some(
+            r#"term.on("pane.opened", function()
+  while true do pcall(function() for i = 1, 1e9 do end end) end
+end)
+term.command("ok", "", function() term.run("probe.ping") end)"#,
+        ),
+    );
+    let t = Instant::now();
+    f.publish("pane.opened", Value::Null);
+    f.run("lua.ok").unwrap();
+    let e = f.effects(2);
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    assert!(
+        matches!(&e[0], Effect::Notify { body, .. } if body.contains("50 ms")),
+        "{e:?}"
+    );
+    assert_eq!(e[1], run("probe.ping"));
+}
+
+#[test]
+fn reload_stops_previous_lua_thread_even_mid_loop() {
+    let mut f = fixture(
+        "reload-stop",
+        Some(
+            r#"term.command("spin", "", function()
+  term.notify("started", "")
+  while true do pcall(function() for i = 1, 1e9 do end end) end
+end)"#,
+        ),
+    );
+    let old_stop = f.module.worker.as_ref().unwrap().stop.clone();
+    assert!(Arc::strong_count(&old_stop) >= 2);
+    f.run("lua.spin").unwrap();
+    std::thread::sleep(Duration::from_millis(10));
+
+    std::fs::write(
+        f.dir.join("init.lua"),
+        r#"term.command("b", "", function() term.run("probe.b") end)"#,
+    )
+    .unwrap();
+    let (tx, wakes) = mpsc::channel();
+    f.wakes = wakes;
+    let mut cx = Ctx::new(
+        None,
+        false,
+        Waker::new(move || {
+            let _ = tx.send(());
+        }),
+    );
+    let t = Instant::now();
+    f.module.start(&Value::Null, &mut cx);
+    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    assert_eq!(Arc::strong_count(&old_stop), 1);
+
+    f.run("lua.b").unwrap();
+    assert_eq!(f.effects(1), [run("probe.b")]);
+}
+
+#[test]
 fn without_init_lua_the_module_is_inert() {
     let mut f = fixture("none", None);
     assert!(f.module.worker.is_none());
