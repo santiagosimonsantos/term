@@ -235,19 +235,18 @@ impl Module for UsageModule {
         reg.subscribe("app.sync");
         reg.subscribe("font.changed");
         term_widgets::register_tokens(reg);
+        reg.token("chart.up", Some("ui.accent"));
+        reg.token("chart.down", Some("ui.muted"));
         reg.token("provider.anthropic", Some("ui.accent"));
-        reg.token("provider.openai", Some("usage.ok"));
+        reg.token("provider.openai", Some("chart.up"));
         reg.token("provider.google", Some("ui.accent"));
-        reg.token("usage.ok", Some("ui.accent"));
-        reg.token("usage.warn", Some("ui.accent"));
-        reg.token("usage.over", Some("ui.accent"));
     }
 
     fn create(&mut self, kind: &str, config: &Value, _cx: &mut Ctx) -> Option<Box<dyn Component>> {
         if kind != "usage-panel" {
             return None;
         }
-        Some(Box::new(panel::UsagePanel::with_synthetic(
+        Some(Box::new(panel::UsagePanel::empty(
             panel::metrics_from_config(config),
         )))
     }
@@ -704,6 +703,9 @@ mod tests {
         module.register(&mut reg.for_module(0, "usage"));
         assert_eq!(reg.component_owner("usage-panel"), Some(0));
         assert_eq!(reg.command_owner("usage.open"), Some(0));
+        assert!(!reg.tokens.iter().any(|t| t.name.starts_with("usage.")));
+        assert!(reg.tokens.iter().any(|t| t.name == "chart.up"));
+        assert!(reg.tokens.iter().any(|t| t.name == "chart.down"));
 
         let mut cx = Ctx::new(None, false, Waker::new(|| {}));
         assert!(module.create("usage-panel", &json!({}), &mut cx).is_some());
