@@ -140,6 +140,18 @@ El árbol de paneles es de `term-app`; los módulos lo cambian solo con comandos
 - `app.sync` (`term-app` → componente suscrito): se envía solo al componente cuyo `Waker` despertó, para que publique lo que su hilo encoló (p. ej. `pane.title` desde el lector de la PTY, que no tiene `Ctx`). En reposo no se envía.
 - Atajos por defecto: `term_platform::default_keys()` (lo específico de cada SO vive en `term-platform`).
 
+### Agentes: estado, uso y avisos (ola 3, aprobado 2026-11-23)
+
+| Pieza | Contrato |
+|---|---|
+| Identidad del panel | `mod-shell` exporta a cada shell `TERM_PANE=<slot>` y `TERM_SOCKET`. |
+| Estado por panel | `tools/hooks/term-hook.sh` (POSIX sh), enganchado a Claude Code, codex y agy, escribe de forma atómica (`tmp` + `mv`) `<estado>/panes/<TERM_PANE>.json`: `{"pane", "agent": "claude\|codex\|agy", "account", "model", "effort", "context_pct", "cwd", "branch", "state": "working\|waiting\|error\|done", "since"}`. Campo sin fuente → ausente, nunca inventado. `<estado>` = `~/.local/state/term/` (Linux) o `~/Library/Application Support/term/` (macOS). |
+| `agents.state` | `mod-agents` vigila `<estado>/panes/` en su hilo y publica `{"panes": {"<slot>": {…}}, "waiting": [slot, …]}` solo al cambiar (cola por `since`). |
+| Comandos de `mod-agents` | `agents.next-waiting`; `agents.reply <texto> [<slot>\|all]` (→ `shell.send`). |
+| `shell.send <slot> <texto>` | `mod-shell`: escribe en la PTY de ese panel (bracketed paste si está activo). |
+| `usage.changed` | `mod-usage` lee `usage-last.json` de cada cuenta de `[modules.usage] accounts` y publica `{"<cuenta>": {"h5": %, "d7": %}}` solo al cambiar; la barra de estado gana el segmento `usage`. |
+| `Effect::Notify { title, body, slot }` | Cualquier módulo; `term-platform` muestra la notificación nativa y el clic ejecuta `pane.focus <slot>`. |
+
 ## 6. Configuración y temas
 
 Ficheros en `~/.config/term/` (Linux) y `~/Library/Application Support/term/` o `~/.config/term/` (macOS):

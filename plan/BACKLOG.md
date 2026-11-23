@@ -49,19 +49,19 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 
 | Id | Qué | Criterio observable | Estado |
 |---|---|---|---|
-| F-1 | Uso por cuenta siempre visible | % 5 h y 7 d de cada `CLAUDE_CONFIG_DIR` con `usage-last.json`; color al umbral; aviso al tope | abierto |
-| F-2 | Estado por panel desde hooks | un script de hooks escribe `<estado>/<pane>.json` (`~/.local/state/term/` o `~/Library/Application Support/term/`): cuenta, modelo, esfuerzo, % contexto, cwd/rama, estado; la barra lateral lo pinta | abierto |
-| F-3 | Saltar al panel que te necesita | cola de paneles esperando; una tecla va al siguiente | abierto |
-| F-4 | Respuestas rápidas | tecla/menú manda «sigue», «dale», «para»… a un panel o a todos los que esperan | abierto |
+| F-1 | Uso por cuenta siempre visible | % 5 h y 7 d de cada `CLAUDE_CONFIG_DIR` con `usage-last.json`; color al umbral; aviso al tope | abierto · tanda 3a: agy (A-4) |
+| F-2 | Estado por panel desde hooks | un script de hooks escribe `<estado>/<pane>.json` (`~/.local/state/term/` o `~/Library/Application Support/term/`): cuenta, modelo, esfuerzo, % contexto, cwd/rama, estado; la barra lateral lo pinta | abierto · tanda 3a: codex (A-1, A-2) + agy (G-1) |
+| F-3 | Saltar al panel que te necesita | cola de paneles esperando; una tecla va al siguiente | abierto · tanda 3a: codex-2 (A-2) |
+| F-4 | Respuestas rápidas | tecla/menú manda «sigue», «dale», «para»… a un panel o a todos los que esperan | abierto · tanda 3a: codex-2 (A-2) + codex-3 (A-3) |
 | F-5 | Lanzador único | `nuevo <cuenta> <repo> <rama>`: worktree + panel con nombre + agente con su config; color por cuenta | abierto |
 | F-6 | Buzón en la barra | no leídos por destinatario (`orq-msg`, `./bus`); panel para leer | abierto |
 | F-7 | Registro de enjambre derivado | tabla agente / rutas / worktree desde paneles vivos; borrador para `ENJAMBRE.md` | abierto |
 | F-8 | Recolector de worktrees | estado (mezclado, prunable, sin agente, sucio); borrado en lote solo con confirmación | abierto |
 | F-9 | Aviso de colisión | dos paneles editan la misma ruta → aviso | abierto |
 | F-10 | `resume` entre cuentas | buscar sesiones y reanudar con la cuenta correcta | abierto |
-| F-11 | Restauración selectiva | restaurar solo paneles con agente vivo | abierto |
-| F-12 | Notificación nativa con contexto | «<agente> terminó / CI rojo»; clic → panel | abierto |
-| F-13 | Pegado grande a fichero | pegados largos → fichero temporal y se manda la ruta | abierto |
+| F-11 | Restauración selectiva | restaurar solo paneles con agente vivo | en pausa (usuario, 2026-11-23) |
+| F-12 | Notificación nativa con contexto | «<agente> terminó / CI rojo»; clic → panel | abierto · tanda 3a: agy-2 (A-5) |
+| F-13 | Pegado grande a fichero | pegados largos → fichero temporal y se manda la ruta | abierto · tanda 3a: codex-3 (A-3) |
 | F-14 | CI por panel | estado de CI de la rama del panel | abierto |
 
 ## Ola 4: extras

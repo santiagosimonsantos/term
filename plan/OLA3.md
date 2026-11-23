@@ -1,4 +1,4 @@
-# Ola 3: agentes — propuesta (pendiente de aprobación)
+# Ola 3: agentes — aprobada (2026-11-23)
 
 Criterio de cierre (ARQUITECTURA §11): barra lateral como la captura de referencia (`assets/HXqFtqPXgAAf9KE.jpeg`).
 
@@ -22,13 +22,13 @@ Criterio de cierre (ARQUITECTURA §11): barra lateral como la captura de referen
 | 3a | A-3 `mod-shell`: `TERM_PANE`, `shell.send`, pegado grande a fichero | F-4 (envío), F-13 | codex-3 | `modules/mod-shell/` |
 | 3a | A-4 `mod-usage` + segmento `usage` | F-1 | agy | `modules/mod-usage/`, `modules/mod-statusbar/` (segmento) |
 | 3a | A-5 notificaciones nativas | F-12 | agy-2 | `crates/term-platform/` (D-Bus en Linux, `UNUserNotificationCenter` en macOS) |
-| 3b | B-1 barra lateral con estado de agente (colores `agents.state.*`, %, modelo, rama) | F-2 (vista) | agy | `modules/mod-sidebar/` |
-| 3b | B-2 buzón en la barra (no leídos de `./bus` y `orq-msg`) | F-6 | agy-2 | `modules/mod-statusbar/` o módulo propio |
-| 3b | B-3 aviso de colisión (dos paneles con la misma ruta en `git status`) | F-9 | codex | `modules/mod-agents/` |
+| 3b | G-1 barra lateral con estado de agente (colores `agents.state.*`, %, modelo, rama) | F-2 (vista) | agy | `modules/mod-sidebar/` |
+| 3b | G-2 buzón en la barra (no leídos de `./bus` y `orq-msg`) | F-6 | agy-2 | `modules/mod-statusbar/` o módulo propio |
+| 3b | G-3 aviso de colisión (dos paneles con la misma ruta en `git status`) | F-9 | codex | `modules/mod-agents/` |
 | 3c | Lanzador, `resume` entre cuentas, restauración, enjambre derivado, recolector de worktrees, CI por panel | F-5, F-7, F-8, F-10, F-11, F-14 | por decidir | se diseñan tras 3a: necesitan crear pestañas con entorno propio y guardar sesión, que hoy no existen |
 
-## Decisiones que necesito
+## Decisiones del usuario (2026-11-23)
 
-1. ¿Apruebas los contratos de arriba?
-2. Hooks: ¿solo Claude Code por ahora (codex y agy «sin medir»)?
-3. F-11 (restauración) exige guardar sesión, que no existe: ¿entra en la ola 3 o pasa a la 4?
+1. Contratos aprobados (copiados a ARQUITECTURA §5).
+2. Hooks para Claude Code, codex y agy.
+3. F-11 (restauración) en pausa.
