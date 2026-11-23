@@ -3,7 +3,7 @@ use std::sync::Arc;
 use term_core::{Event, MouseEvent, MouseKind, Point, Size, Waker};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalSize};
-use winit::event::WindowEvent;
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::window::{Window, WindowAttributes, WindowId};
@@ -87,6 +87,33 @@ fn apply_platform_decorations(
     } else {
         attrs
     }
+}
+
+#[cfg(target_os = "macos")]
+fn top_inset(window: &Window, decorations: Decorations) -> f32 {
+    use objc2::rc::Retained;
+    use objc2_app_kit::NSView;
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    if decorations != Decorations::Minimal {
+        return 0.0;
+    }
+    let Ok(handle) = window.window_handle() else {
+        return 0.0;
+    };
+    let RawWindowHandle::AppKit(h) = handle.as_raw() else {
+        return 0.0;
+    };
+    let view: Option<Retained<NSView>> = unsafe { Retained::retain(h.ns_view.as_ptr().cast()) };
+    let Some(ns_window) = view.and_then(|v| v.window()) else {
+        return 0.0;
+    };
+    let layout_h = unsafe { ns_window.contentLayoutRect() }.size.height;
+    (ns_window.frame().size.height - layout_h) as f32
+}
+
+#[cfg(not(target_os = "macos"))]
+fn top_inset(_window: &Window, _decorations: Decorations) -> f32 {
+    0.0
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -221,6 +248,7 @@ pub struct WindowContext<'a> {
     pub gpu: &'a mut GpuSurface,
     pub waker: &'a Waker,
     pub should_exit: bool,
+    pub top_inset: f32,
 }
 
 impl WindowContext<'_> {
@@ -270,6 +298,7 @@ pub fn run<A: PlatformApp>(opts: WindowOptions, app: A) -> Result<(), String> {
         app,
         waker,
         gpu: None,
+        top_inset: 0.0,
         scale: 1.0,
         mods: ModifiersState::empty(),
         cursor: Point::new(0.0, 0.0),
@@ -289,6 +318,7 @@ struct Runner<A> {
     app: A,
     waker: Waker,
     gpu: Option<GpuSurface>,
+    top_inset: f32,
     scale: f64,
     mods: ModifiersState,
     cursor: Point,
@@ -316,10 +346,12 @@ impl<A: PlatformApp> ApplicationHandler<PlatformWake> for Runner<A> {
                 return;
             }
         };
+        self.top_inset = top_inset(&gpu.window, self.opts.decorations);
         let mut ctx = WindowContext {
             gpu: &mut gpu,
             waker: &self.waker,
             should_exit: false,
+            top_inset: self.top_inset,
         };
         self.app.init(&mut ctx);
         let exit = ctx.should_exit;
@@ -339,6 +371,7 @@ impl<A: PlatformApp> ApplicationHandler<PlatformWake> for Runner<A> {
             gpu,
             waker: &self.waker,
             should_exit: false,
+            top_inset: self.top_inset,
         };
         self.app.on_wake(&mut ctx);
         if ctx.should_exit {
@@ -359,6 +392,7 @@ impl<A: PlatformApp> ApplicationHandler<PlatformWake> for Runner<A> {
             gpu,
             waker: &self.waker,
             should_exit: false,
+            top_inset: self.top_inset,
         };
 
         match event {
@@ -419,6 +453,13 @@ impl<A: PlatformApp> ApplicationHandler<PlatformWake> for Runner<A> {
                 self.app.on_event(ev, &mut ctx);
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if state == ElementState::Pressed
+                    && button == MouseButton::Left
+                    && self.cursor.y < self.top_inset
+                {
+                    let _ = ctx.gpu.window.drag_window();
+                    return;
+                }
                 if let Some(ev) = translate_mouse_input(self.cursor, state, button, self.mods) {
                     self.app.on_event(ev, &mut ctx);
                 }

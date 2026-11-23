@@ -2484,6 +2484,8 @@ name = "term-platform"
 version = "0.0.0"
 dependencies = [
  "arboard",
+ "objc2 0.5.3",
+ "objc2-app-kit 0.2.2",
  "pollster",
  "term-core",
  "term-render",
