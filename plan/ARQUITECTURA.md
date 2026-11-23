@@ -145,10 +145,10 @@ El árbol de paneles es de `term-app`; los módulos lo cambian solo con comandos
 | Pieza | Contrato |
 |---|---|
 | Identidad del panel | `mod-shell` exporta a cada shell `TERM_PANE=<slot>` y `TERM_SOCKET`. |
-| Estado por panel | `tools/hooks/term-hook.sh` (POSIX sh), enganchado a Claude Code, codex y agy, escribe de forma atómica (`tmp` + `mv`) `<estado>/panes/<TERM_PANE>.json`: `{"pane", "agent": "claude\|codex\|agy", "account", "model", "effort", "context_pct", "cwd", "branch", "state": "working\|waiting\|error\|done", "since"}`. Campo sin fuente → ausente, nunca inventado. `<estado>` = `~/.local/state/term/` (Linux) o `~/Library/Application Support/term/` (macOS). |
+| Estado por panel | `tools/hooks/term-hook.sh` (POSIX sh), enganchado a Claude Code, codex y agy, escribe de forma atómica (`tmp` + `mv`) `<estado>/panes/<TERM_PANE>.json`: `{"pane", "agent": "claude\|codex\|agy", "account", "model", "effort", "context_pct", "cwd", "branch", "state": "working\|waiting\|error\|done", "since"}` (`since` = segundos Unix, entero; cambia solo al cambiar `state`). Campo sin fuente → ausente, nunca inventado. `<estado>` = `~/.local/state/term/` (Linux) o `~/Library/Application Support/term/` (macOS). |
 | `agents.state` | `mod-agents` vigila `<estado>/panes/` en su hilo y publica `{"panes": {"<slot>": {…}}, "waiting": [slot, …]}` solo al cambiar (cola por `since`). |
-| Comandos de `mod-agents` | `agents.next-waiting`; `agents.reply <texto> [<slot>\|all]` (→ `shell.send`). |
-| `shell.send <slot> <texto>` | `mod-shell`: escribe en la PTY de ese panel (bracketed paste si está activo). |
+| Comandos de `mod-agents` | `agents.next-waiting` (→ `pane.focus <slot>`, que cambia de pestaña); `agents.reply <slot\|all> <texto>` (→ `shell.send --submit`; `all` = los paneles en `waiting`). |
+| `shell.send [--submit] <slot> <texto>` | `mod-shell`: pega en la PTY de ese panel (bracketed paste si está activo, sin ESC ni C0 salvo `\n`/`\t`); `--submit` añade `\r`. |
 | `usage.changed` | `mod-usage` lee `usage-last.json` de cada cuenta de `[modules.usage] accounts = { <nombre> = "<CLAUDE_CONFIG_DIR>" }` y publica `{"<nombre>": {"h5": %, "d7": %, "level": "ok\|warn\|over"} \| null}` solo al cambiar (`null` = sin datos). Umbrales en `[modules.usage]` (`warn = 80`, `over = 95` por defecto); la barra de estado gana el segmento `usage` y solo pinta `level`. |
 | `Effect::Notify { title, body, slot }` | Cualquier módulo; `term-platform` muestra la notificación nativa y el clic ejecuta `pane.focus <slot>`. |
 | Módulos sin componente | `Module::start(config, cx)` al arrancar y tras cada recarga, con `[modules.<nombre>]`; despertar `cx.waker()` desde un hilo del módulo le manda `app.sync` por `on_bus` si se suscribió. |
