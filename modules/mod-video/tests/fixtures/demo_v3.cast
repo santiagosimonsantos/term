@@ -1,0 +1,8 @@
+{"version": 3, "term": {"cols": 40, "rows": 10}, "title": "demo cast v3"}
+# comment line in v3
+[0.5, "o", "hello "]
+[1.0, "m", "ignored marker advances clock"]
+[0.5, "o", "\u001b[31mworld\u001b[0m\r\n"]
+[1.0, "r", "60x18"]
+[0.5, "o", "after resize"]
+[0.5, "i", "x"]
