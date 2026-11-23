@@ -61,7 +61,7 @@ printf 'Compilando release con todos los features…\n'
     exit 1
 }
 
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/term-bench.XXXXXX")
+TMP=$(mktemp -d /tmp/term-bench.XXXXXX)
 HOME=$TMP/home
 XDG_CONFIG_HOME=$TMP/config
 XDG_STATE_HOME=$TMP/state
