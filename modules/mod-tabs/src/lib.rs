@@ -47,6 +47,10 @@ impl Module for TabsModule {
                     .get("hide_single")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                metrics: TextMetrics::new(
+                    config_dimension(config, "cell_width", 8.0),
+                    config_dimension(config, "cell_height", 16.0),
+                ),
                 ..TabStrip::default()
             }) as Box<dyn Component>
         })
@@ -57,12 +61,24 @@ impl Module for TabsModule {
     }
 }
 
-#[derive(Default)]
 struct TabStrip {
     hide_single: bool,
+    metrics: TextMetrics,
     tabs: Vec<Tab>,
     hits: Vec<Hit>,
     damaged: bool,
+}
+
+impl Default for TabStrip {
+    fn default() -> Self {
+        Self {
+            hide_single: false,
+            metrics: TextMetrics::new(8.0, 16.0),
+            tabs: Vec::new(),
+            hits: Vec::new(),
+            damaged: true,
+        }
+    }
 }
 
 struct Tab {
@@ -100,7 +116,7 @@ impl Component for TabStrip {
         let count = self.tabs.len() + 1;
         let button_width =
             ((area.w - TAB_GAP * count.saturating_sub(1) as f32) / count.max(1) as f32).floor();
-        let metrics = TextMetrics::new(8.0, 16.0);
+        let metrics = self.metrics;
         let pad = (metrics.cell_width * 0.75).min(button_width * 0.25);
         let label_chars =
             ((button_width - pad * 2.0).max(0.0) / metrics.cell_width).floor() as usize;
@@ -131,9 +147,16 @@ impl Component for TabStrip {
         let hits = draw_tab_strip(scene, area, &widget_theme, metrics, &buttons);
         self.hits = hits
             .into_iter()
-            .map(|(rect, _)| Hit {
+            .map(|(rect, index)| Hit {
                 rect: Rect::new(rect.x - area.x, rect.y - area.y, rect.w, rect.h),
-                close_x: rect.x + rect.w - area.x - close_width,
+                close_x: if index < self.tabs.len() {
+                    rect.x - area.x
+                        + pad
+                        + labels[index].chars().count().saturating_sub(1) as f32
+                            * metrics.cell_width
+                } else {
+                    rect.x + rect.w - area.x - close_width
+                },
             })
             .collect();
     }
@@ -225,6 +248,15 @@ fn button_theme(theme: &Theme) -> Theme {
         ),
     ]);
     Theme::new(values, term_widgets::TOKENS)
+}
+
+fn config_dimension(config: &Value, key: &str, default: f32) -> f32 {
+    config
+        .get(key)
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map(|value| value as f32)
+        .unwrap_or(default)
 }
 
 #[cfg(test)]
