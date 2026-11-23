@@ -59,6 +59,7 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 - 2026-11-23: A-5 integrado (notificaciones, 07c3b2e, agy con Claude Sonnet). term-core: Effect::Notify, Module::start + app.sync para módulos sin componente. pane.focus <slot> ahora cambia de pestaña.
 - 2026-11-23 13:37: agotada la bolsa Claude de agy (3 revisiones con Sonnet; vuelve en ~4 h 44 min, sobre las 18:20). A-4 integrado (dbee1f8). Seguimos con Gemini en agy.
 - 2026-11-23: A-1 integrado (hooks para Claude Code, codex y agy; tools/hooks/). Latencia fuera del sandbox n=200: media 13,6 ms, p95 21,1, máx 26 (aceptado: criterio sobre la media). A-2 integrado (mod-agents).
+- 2026-11-23 14:00, en curso: A-3 (codex-3, último arreglo: fallback term-<uid> 0700 en term-pty; resto verificado), G-1 (agy, arreglos de orden waiting y context_pct; en vivo OK, evidence/claude/g1-*.png), G-2 (agy-2, buzón), G-3 (codex, colisiones), ipc-flaky (codex-2: tests::live_socket_blocks_and_dead_one_is_replaced falla ~1/3 con AddrInUse). Ramas: codex/a3-shell, agy/g1-sidebar-agents, agy/g2-inbox, codex/g3-collisions, codex/ipc-flaky. Pendiente del usuario: permiso para probar en vivo una notificación (app.notify), statusLine de agy en su settings.json, B-4 y pruebas en macOS.
 
 ### Cierre de la sesión 2026-11-22 (para retomar)
 - **Hecho**: ola 0 salvo B-4; ola 1 salvo T-9 (`grep` en `BACKLOG.md`: 15/40). `main` en verde (`tools/ci.sh`).
