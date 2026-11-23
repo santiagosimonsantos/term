@@ -367,19 +367,10 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc::Receiver;
-
-    static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+    use std::time::Instant;
 
     fn tmp(tag: &str) -> PathBuf {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let seq = TMP_SEQ.fetch_add(1, Ordering::SeqCst);
-        let d = std::env::temp_dir().join(format!(
-            "term-ipc-{tag}-{}-{nonce}-{seq}",
-            std::process::id()
-        ));
+        let d = std::env::temp_dir().join(format!("term-ipc-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }
@@ -553,8 +544,6 @@ mod tests {
 
     #[test]
     fn live_socket_blocks_and_dead_one_is_replaced() {
-        use std::time::Instant;
-
         let dir = tmp("dead");
         let (server, _rx, _w) = start(&dir);
         let path = server.socket_path().to_owned();
