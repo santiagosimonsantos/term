@@ -137,6 +137,8 @@ El árbol de paneles es de `term-app`; los módulos lo cambian solo con comandos
 
 - La cabecera de pestañas es el `Header` del `Stack` central: la app la crea si algún módulo registra el componente `tabs`.
 - El título de una pestaña es el del panel con foco dentro de ella.
+- `app.sync` (`term-app` → componente suscrito): se envía solo al componente cuyo `Waker` despertó, para que publique lo que su hilo encoló (p. ej. `pane.title` desde el lector de la PTY, que no tiene `Ctx`). En reposo no se envía.
+- Atajos por defecto: `term_platform::default_keys()` (lo específico de cada SO vive en `term-platform`).
 
 ## 6. Configuración y temas
 
