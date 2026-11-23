@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -118,10 +119,11 @@ impl Module for InboxModule {
         if next_cfg.is_empty() {
             self.publish_if_changed(BTreeMap::new(), cx);
         } else {
-            let initial = read_counts(&next_cfg);
+            let mut cache = BusCache::default();
+            let initial = read_counts(&next_cfg, &mut cache);
             self.publish_if_changed(initial.clone(), cx);
             let shared = Arc::new(Mutex::new(Shared { latest: initial }));
-            self.monitor = start_monitor(next_cfg.clone(), shared.clone(), cx.waker());
+            self.monitor = start_monitor(next_cfg.clone(), cache, shared.clone(), cx.waker());
             self.shared = Some(shared);
         }
         self.config = Some(next_cfg);
@@ -196,7 +198,12 @@ fn ensure_watch(
     false
 }
 
-fn start_monitor(config: InboxConfig, shared: Arc<Mutex<Shared>>, waker: Waker) -> Option<Monitor> {
+fn start_monitor(
+    config: InboxConfig,
+    mut cache: BusCache,
+    shared: Arc<Mutex<Shared>>,
+    waker: Waker,
+) -> Option<Monitor> {
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = stop.clone();
     #[cfg(test)]
@@ -222,7 +229,7 @@ fn start_monitor(config: InboxConfig, shared: Arc<Mutex<Shared>>, waker: Waker) 
             let mut targets = WatchTargets::from_config(&config);
             let mut watched = BTreeSet::new();
             targets.sync_watches(&mut watcher, &mut watched);
-            refresh_counts(&config, &shared, &waker);
+            refresh_counts(&config, &mut cache, &shared, &waker);
 
             while !thread_stop.load(Ordering::SeqCst) {
                 match rx.recv() {
@@ -232,7 +239,7 @@ fn start_monitor(config: InboxConfig, shared: Arc<Mutex<Shared>>, waker: Waker) 
                             continue;
                         }
                         targets.sync_watches(&mut watcher, &mut watched);
-                        refresh_counts(&config, &shared, &waker);
+                        refresh_counts(&config, &mut cache, &shared, &waker);
                     }
                     Ok(Err(_)) => eprintln!("mod-inbox: watch failed"),
                     Err(mpsc::RecvError) => break,
@@ -295,8 +302,13 @@ fn path_affects(path: &Path, config: &InboxConfig) -> bool {
     false
 }
 
-fn refresh_counts(config: &InboxConfig, shared: &Arc<Mutex<Shared>>, waker: &Waker) {
-    let next = read_counts(config);
+fn refresh_counts(
+    config: &InboxConfig,
+    cache: &mut BusCache,
+    shared: &Arc<Mutex<Shared>>,
+    waker: &Waker,
+) {
+    let next = read_counts(config, cache);
     let mut state = shared
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -338,10 +350,95 @@ fn counts_payload(counts: &Counts) -> Value {
     Value::Object(map)
 }
 
-fn read_counts(config: &InboxConfig) -> Counts {
+#[derive(Default)]
+struct BusCache {
+    offset: u64,
+    msgs: Vec<(u64, String, String)>,
+    recipients: BTreeSet<String>,
+}
+
+impl BusCache {
+    fn reset(&mut self) {
+        self.offset = 0;
+        self.msgs.clear();
+        self.recipients.clear();
+    }
+
+    fn sync(&mut self, bus: &Path) {
+        let Ok(mut file) = File::open(bus.join("messages.jsonl")) else {
+            self.reset();
+            return;
+        };
+        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        if len < self.offset {
+            self.reset();
+        }
+        if len == self.offset {
+            return;
+        }
+        if file.seek(SeekFrom::Start(self.offset)).is_err() {
+            return;
+        }
+        let mut buf = Vec::new();
+        if file.read_to_end(&mut buf).is_err() || buf.is_empty() {
+            return;
+        }
+
+        let consumed = complete_len(&buf);
+        if consumed == 0 {
+            return;
+        }
+        let root = bus.parent();
+        let text = String::from_utf8_lossy(&buf[..consumed]);
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            let (Some(id), Some(from), Some(to)) = (
+                val.get("id").and_then(Value::as_u64),
+                val.get("from").and_then(Value::as_str),
+                val.get("to").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            if let Some(cwd) = val.get("cwd").and_then(Value::as_str)
+                && root.is_none_or(|r| Path::new(cwd) != r)
+            {
+                continue;
+            }
+            if to != BROADCAST {
+                self.recipients.insert(to.to_owned());
+            }
+            self.msgs.push((id, from.to_owned(), to.to_owned()));
+        }
+        self.offset += consumed as u64;
+    }
+}
+
+fn complete_len(buf: &[u8]) -> usize {
+    if buf.ends_with(b"\n") {
+        return buf.len();
+    }
+    let last_nl = buf.iter().rposition(|&b| b == b'\n');
+    let tail = match last_nl {
+        Some(i) => &buf[i + 1..],
+        None => buf,
+    };
+    if serde_json::from_slice::<Value>(tail).is_ok() {
+        buf.len()
+    } else {
+        last_nl.map_or(0, |i| i + 1)
+    }
+}
+
+fn read_counts(config: &InboxConfig, cache: &mut BusCache) -> Counts {
     let mut counts = BTreeMap::new();
     if let Some(bus) = &config.bus {
-        count_bus(bus, &mut counts);
+        count_bus(bus, cache, &mut counts);
     }
     if let Some(orq) = &config.orq {
         count_orq(orq, &mut counts);
@@ -350,45 +447,25 @@ fn read_counts(config: &InboxConfig) -> Counts {
     counts
 }
 
-fn count_bus(bus: &Path, counts: &mut Counts) {
-    let Ok(raw) = fs::read_to_string(bus.join("messages.jsonl")) else {
+fn count_bus(bus: &Path, cache: &mut BusCache, counts: &mut Counts) {
+    cache.sync(bus);
+    if cache.msgs.is_empty() {
         return;
-    };
+    }
     let cursors = read_cursors(&bus.join("cursors"));
     let mut recipients: BTreeSet<String> = AGENTS.iter().map(|s| (*s).to_owned()).collect();
     recipients.extend(cursors.keys().cloned());
+    recipients.extend(cache.recipients.iter().cloned());
 
-    let mut msgs = Vec::new();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-        let (Some(id), Some(from), Some(to)) = (
-            val.get("id").and_then(Value::as_u64),
-            val.get("from").and_then(Value::as_str),
-            val.get("to").and_then(Value::as_str),
-        ) else {
-            continue;
-        };
-        if to != BROADCAST {
-            recipients.insert(to.to_owned());
-        }
-        msgs.push((id, from.to_owned(), to.to_owned()));
-    }
-
-    for (id, from, to) in msgs {
+    for (id, from, to) in &cache.msgs {
         if to == BROADCAST {
             for agent in &recipients {
-                if agent != &from && id > cursor_for(&cursors, agent) {
+                if agent != from && *id > cursor_for(&cursors, agent) {
                     *counts.entry(agent.clone()).or_insert(0) += 1;
                 }
             }
-        } else if to != from && id > cursor_for(&cursors, &to) {
-            *counts.entry(to).or_insert(0) += 1;
+        } else if to != from && *id > cursor_for(&cursors, to) {
+            *counts.entry(to.clone()).or_insert(0) += 1;
         }
     }
 }
@@ -499,28 +576,36 @@ mod tests {
         let dir = TempDir::new("counts");
         let bus = dir.0.join("bus");
         let orq = dir.0.join("orq");
+        let mut cache = BusCache::default();
 
         assert!(
-            read_counts(&InboxConfig {
-                bus: Some(bus.clone()),
-                orq: Some(orq.clone()),
-            })
+            read_counts(
+                &InboxConfig {
+                    bus: Some(bus.clone()),
+                    orq: Some(orq.clone()),
+                },
+                &mut cache,
+            )
             .is_empty()
         );
 
         dir.write("bus/cursors/claude", "2");
         dir.write("bus/cursors/codex", "1");
         dir.write("bus/cursors/codex@_wt_c", "5");
+        let root = dir.0.to_str().unwrap();
         dir.write(
             "bus/messages.jsonl",
-            concat!(
-                "{\"id\":1,\"from\":\"claude\",\"to\":\"codex\"}\n",
-                "{\"id\":2,\"from\":\"codex\",\"to\":\"claude\"}\n",
-                "{\"id\":3,\"from\":\"agy\",\"to\":\"claude\"}\n",
-                "{\"id\":4,\"from\":\"claude\",\"to\":\"all\"}\n",
-                "{broken json\n",
-                "{\"id\":5,\"from\":\"agy\",\"to\":\"codex\",\"cwd\":\"/wt/c\"}\n",
-                "{\"id\":6,\"from\":\"agy\",\"to\":\"claude\"}\n",
+            &format!(
+                concat!(
+                    "{{\"id\":1,\"from\":\"claude\",\"to\":\"codex\"}}\n",
+                    "{{\"id\":2,\"from\":\"codex\",\"to\":\"claude\"}}\n",
+                    "{{\"id\":3,\"from\":\"agy\",\"to\":\"claude\"}}\n",
+                    "{{\"id\":4,\"from\":\"claude\",\"to\":\"all\"}}\n",
+                    "{{broken json\n",
+                    "{{\"id\":5,\"from\":\"agy\",\"to\":\"codex\",\"cwd\":\"/wt/c\"}}\n",
+                    "{{\"id\":6,\"from\":\"agy\",\"to\":\"claude\",\"cwd\":\"{root}\"}}\n",
+                ),
+                root = root
             ),
         );
 
@@ -529,14 +614,52 @@ mod tests {
         dir.write("orq/claude/.tmp.md", "hidden\n");
         dir.write("orq/claude/draft.md.tmp", "tmp\n");
 
-        let counts = read_counts(&InboxConfig {
-            bus: Some(bus),
-            orq: Some(orq),
-        });
+        let counts = read_counts(
+            &InboxConfig {
+                bus: Some(bus),
+                orq: Some(orq),
+            },
+            &mut cache,
+        );
         assert_eq!(counts.get("claude"), Some(&3));
-        assert_eq!(counts.get("codex"), Some(&2));
+        assert_eq!(counts.get("codex"), Some(&1));
         assert_eq!(counts.get("agy"), Some(&1));
         assert!(!counts.contains_key("all"));
+    }
+
+    #[test]
+    fn reads_messages_incrementally_and_resets_when_file_shrinks() {
+        let dir = TempDir::new("incremental");
+        let bus = dir.0.join("bus");
+        let cfg = InboxConfig {
+            bus: Some(bus.clone()),
+            orq: None,
+        };
+        let mut cache = BusCache::default();
+
+        let line1 = "{\"id\":1,\"from\":\"codex\",\"to\":\"claude\"}\n";
+        dir.write("bus/messages.jsonl", line1);
+        let counts = read_counts(&cfg, &mut cache);
+        assert_eq!(counts.get("claude"), Some(&1));
+        assert_eq!(cache.offset, line1.len() as u64);
+
+        let line1_edited = "{\"id\":1,\"from\":\"codex\",\"to\":\"agy   \"}\n";
+        let line2 = "{\"id\":2,\"from\":\"agy\",\"to\":\"codex\"}\n";
+        assert_eq!(line1.len(), line1_edited.len());
+        dir.write("bus/messages.jsonl", &format!("{line1_edited}{line2}"));
+        let counts = read_counts(&cfg, &mut cache);
+        assert_eq!(counts.get("claude"), Some(&1));
+        assert_eq!(counts.get("codex"), Some(&1));
+        assert_eq!(counts.get("agy"), None);
+        assert_eq!(cache.offset, (line1_edited.len() + line2.len()) as u64);
+
+        let shrunk = "{\"id\":1,\"from\":\"codex\",\"to\":\"agy\"}\n";
+        dir.write("bus/messages.jsonl", shrunk);
+        let counts = read_counts(&cfg, &mut cache);
+        assert_eq!(counts.get("agy"), Some(&1));
+        assert_eq!(counts.get("claude"), None);
+        assert_eq!(counts.get("codex"), None);
+        assert_eq!(cache.offset, shrunk.len() as u64);
     }
 
     fn wait_until_published(
