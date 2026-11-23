@@ -30,8 +30,8 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 | R-2 | `term-render`: la celda medida es más ancha que el avance de los glifos (texto espaciado en `term`) | agy | rejilla de prueba: ancho de celda = avance del glifo monoespaciado de la fuente; captura sin huecos | hecho (607d5f1; evidence/claude/r2-vim.png) |
 | R-3 | `mod-shell`: la PTY nace con 80x24 y los programas que leen el tamaño al arrancar lo ven mal | codex | el primer `stty size` dentro del panel ya da el tamaño del área | hecho (979b182) |
 | P-1 | Arranque < 50 ms (§9): perfilar desde `main` hasta el primer fotograma (wgpu, fuentes, PTY) y recortar | sin asignar | `tools/bench/run.sh` da < 50 ms en Linux (hoy 180 ms, `evidence/codex/bench/2026-11-23-linux.md`) | abierto |
-| P-2 | `termctl` rápido para poder medir el retardo (hoy `termctl list` tarda 88 ms) | sin asignar | base `termctl list` < 5 ms en el informe del banco y fila de retardo con cifra útil | abierto |
-| P-3 | Perfil release con `strip` (y `lto` si no alarga demasiado el CI) | sin asignar | binario con todos los módulos < 15 MB en el informe (hoy 16,68 MiB sin strip) | abierto |
+| P-2 | `termctl` rápido para poder medir el retardo (hoy `termctl list` tarda 88 ms) | codex | base `termctl list` < 5 ms en el informe del banco y fila de retardo con cifra útil | en curso (codex-3) |
+| P-3 | Perfil release con `strip` (y `lto` si no alarga demasiado el CI) | agy | binario con todos los módulos < 15 MB en el informe (hoy 16,68 MiB sin strip) | en curso (agy) |
 | P-4 | `cat` de 100 MB no más lento que Alacritty (§9) | sin asignar | mediana de 3 en el banco ≤ Alacritty (2026-11-23, 819aa32: term 899 ms, Alacritty 793 ms; muestras 899/813/915 y 737/793/838) | abierto |
 
 ## Ola 2: disposición y barras
