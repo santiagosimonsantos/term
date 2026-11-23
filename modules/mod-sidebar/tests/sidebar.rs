@@ -30,6 +30,9 @@ fn test_theme(reg: &Registry) -> Theme {
         ("ui.tab.fg", ThemeValue::Color(c(122, 127, 138))),
         ("ui.tab.active_fg", ThemeValue::Color(c(220, 225, 230))),
         ("agents.state.working", ThemeValue::Color(c(97, 175, 239))),
+        ("agents.state.waiting", ThemeValue::Color(c(229, 192, 123))),
+        ("agents.state.error", ThemeValue::Color(c(224, 108, 117))),
+        ("agents.state.done", ThemeValue::Color(c(152, 195, 121))),
     ];
     let map: HashMap<String, ThemeValue> =
         entries.iter().map(|&(k, v)| (k.to_string(), v)).collect();
@@ -396,4 +399,183 @@ fn clicking_inactive_tab_header_emits_tab_select() {
         click_at(comp.as_mut(), pos_second),
         vec![Command::parse("tab.select 2").unwrap()]
     );
+}
+
+fn send_agents(comp: &mut dyn Component, payload: Value) {
+    let mut cx = Ctx::new(Some(SlotId(9)), false, Waker::new(|| {}));
+    let handled = comp.on_event(
+        &Event::Bus(BusEvent {
+            name: "agents.state".into(),
+            payload,
+        }),
+        &mut cx,
+    );
+    assert_eq!(handled, Handled::Yes);
+}
+
+#[test]
+fn agents_state_draws_state_colors_waiting_first_in_queue_order_and_clicks_focus() {
+    let (mut comp, _, theme) = setup();
+    let metrics = TextMetrics::new(8.0, 16.0);
+    let area = Rect::new(0.0, 0.0, 260.0, 520.0);
+    send_layout(
+        comp.as_mut(),
+        json!({
+            "tabs": [
+                {
+                    "active": true,
+                    "title": "work",
+                    "panes": [
+                        { "slot": 1, "kind": "shell", "title": "zsh", "focused": true },
+                        { "slot": 2, "kind": "shell", "title": "codex", "focused": false }
+                    ]
+                },
+                {
+                    "active": false,
+                    "title": "review",
+                    "panes": [
+                        { "slot": 3, "kind": "shell", "title": "agy", "focused": false },
+                        { "slot": 4, "kind": "shell", "title": "claude", "focused": false }
+                    ]
+                }
+            ],
+            "zones": []
+        }),
+    );
+    send_agents(
+        comp.as_mut(),
+        json!({
+            "panes": {
+                "1": { "agent": "claude", "account": "main", "model": "opus", "context_pct": 42, "branch": "main", "state": "working", "since": 100 },
+                "2": { "agent": "codex", "model": "gpt-5", "context_pct": 55, "branch": "feat/b", "state": "waiting", "since": 200 },
+                "3": { "agent": "agy", "state": "error", "since": 300 },
+                "4": { "agent": "claude", "account": "work", "model": "sonnet", "context_pct": 70, "branch": "fix/a", "state": "waiting", "since": 150 }
+            },
+            "waiting": [4, 2]
+        }),
+    );
+
+    let mut scene = Scene::default();
+    comp.draw(area, &mut scene, &theme);
+    assert!(!comp.damaged());
+    assert_scene_within(&scene, area, metrics);
+
+    let y_of = |needle: &str| {
+        scene
+            .prims
+            .iter()
+            .find_map(|p| match p {
+                Prim::Text { pos, text, .. } if text == needle => Some(pos.y),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing text {needle:?}"))
+    };
+    let color_of = |needle: &str| {
+        scene
+            .prims
+            .iter()
+            .find_map(|p| match p {
+                Prim::Text { text, style, .. } if text == needle => Some(style.color),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing text {needle:?}"))
+    };
+
+    let y_first_waiting = y_of("claude · work");
+    let y_second_waiting = y_of("codex");
+    let y_working = y_of("claude · main");
+    let y_error = y_of("agy");
+    assert!(y_first_waiting < y_second_waiting);
+    assert!(y_second_waiting < y_working);
+    assert!(y_working < y_error);
+
+    assert_eq!(color_of("waiting"), theme.color("agents.state.waiting"));
+    assert_eq!(color_of("working"), theme.color("agents.state.working"));
+    assert_eq!(color_of("error"), theme.color("agents.state.error"));
+    assert!(
+        scene
+            .prims
+            .iter()
+            .any(|p| matches!(p, Prim::Text { text, .. } if text == "70%"))
+    );
+
+    let pos_waiting_tab2 = scene
+        .prims
+        .iter()
+        .find_map(|p| match p {
+            Prim::Text { pos, text, .. } if text == "claude · work" => {
+                Some(Point::new(pos.x + 4.0, pos.y + 4.0))
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        click_at(comp.as_mut(), pos_waiting_tab2),
+        vec![
+            Command::parse("tab.select 2").unwrap(),
+            Command::parse("pane.focus 4").unwrap(),
+        ]
+    );
+}
+
+#[test]
+fn agents_state_omits_missing_fields_truncates_long_labels_and_skips_no_op_damage() {
+    let (mut comp, _, theme) = setup();
+    let metrics = TextMetrics::new(8.0, 16.0);
+    let area = Rect::new(0.0, 0.0, 220.0, 320.0);
+    send_layout(
+        comp.as_mut(),
+        json!({
+            "tabs": [{
+                "active": true,
+                "title": "main",
+                "panes": [
+                    { "slot": 1, "kind": "shell", "title": "done-shell", "focused": false },
+                    { "slot": 2, "kind": "shell", "title": "long-shell", "focused": true }
+                ]
+            }],
+            "zones": []
+        }),
+    );
+    let agents_payload = json!({
+        "panes": {
+            "1": { "state": "done", "since": 10 },
+            "2": {
+                "agent": "claude",
+                "model": "claude-opus-4-1-20260101-extended-name",
+                "branch": "feature/very-long-branch-name-for-truncation-check",
+                "state": "working",
+                "since": 20
+            }
+        },
+        "waiting": []
+    });
+    send_agents(comp.as_mut(), agents_payload.clone());
+
+    let mut scene = Scene::default();
+    comp.draw(area, &mut scene, &theme);
+    assert!(!comp.damaged());
+    assert_scene_within(&scene, area, metrics);
+
+    let texts: Vec<&str> = scene
+        .prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|t| *t == "done"));
+    assert!(scene.prims.iter().any(|p| {
+        matches!(p, Prim::Text { text, style, .. } if text == "done" && style.color == theme.color("agents.state.done"))
+    }));
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.contains("undefined") || t.contains("null") || t.contains('%'))
+    );
+    assert!(texts.iter().filter(|t| t.ends_with('…')).count() >= 2);
+
+    send_agents(comp.as_mut(), agents_payload);
+    assert!(!comp.damaged());
 }
