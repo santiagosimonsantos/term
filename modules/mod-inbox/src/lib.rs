@@ -662,6 +662,30 @@ mod tests {
         assert_eq!(cache.offset, shrunk.len() as u64);
     }
 
+    #[test]
+    fn holds_offset_on_incomplete_trailing_line_until_completed() {
+        let dir = TempDir::new("partial");
+        let bus = dir.0.join("bus");
+        let cfg = InboxConfig {
+            bus: Some(bus),
+            orq: None,
+        };
+        let mut cache = BusCache::default();
+
+        let line1 = "{\"id\":1,\"from\":\"a\",\"to\":\"claude\"}\n";
+        let partial = "{\"id\":2,\"from\":\"a\",\"to\":\"claude";
+        dir.write("bus/messages.jsonl", &format!("{line1}{partial}"));
+        let counts = read_counts(&cfg, &mut cache);
+        assert_eq!(counts.get("claude"), Some(&1));
+        assert_eq!(cache.offset, line1.len() as u64);
+
+        let full = format!("{line1}{partial}\"}}\n");
+        dir.write("bus/messages.jsonl", &full);
+        let counts = read_counts(&cfg, &mut cache);
+        assert_eq!(counts.get("claude"), Some(&2));
+        assert_eq!(cache.offset, full.len() as u64);
+    }
+
     fn wait_until_published(
         module: &mut InboxModule,
         waker: &Waker,
