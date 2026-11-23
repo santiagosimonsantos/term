@@ -205,8 +205,20 @@ def git_dirs(cwd: Path) -> list[str]:
     return [gd, *(str(common / d) for d in ("objects", "refs", "logs"))]
 
 
-def run_agent(agent: str, prompt: str, cwd: Path) -> tuple[str, str | None, Path]:
+def with_model(agent: str, args: list[str], model: str | None) -> list[str]:
+    if not model:
+        return args
+    if agent == "agy":
+        out = [a for i, a in enumerate(args) if a != "--model" and (i == 0 or args[i - 1] != "--model")]
+        return [*out, "--model", model]
+    out = [a for i, a in enumerate(args) if not (a.startswith("model=") and i and args[i - 1] == "-c")]
+    out = [a for i, a in enumerate(out) if not (a == "-c" and (i + 1 == len(out) or out[i + 1] == "-c" or out[i + 1].startswith("--")))]
+    return [*out, "-c", f'model="{model}"']
+
+
+def run_agent(agent: str, prompt: str, cwd: Path, model: str | None = None) -> tuple[str, str | None, Path]:
     conf = load_json(CONF, DEFAULT_CONFIG).get(agent, DEFAULT_CONFIG[agent])
+    conf = {**conf, "args": with_model(agent, conf.get("args", []), model)}
     sessions = load_json(SESS, {})
     sid = sessions.get(session_key(agent, cwd))
     extra = [] if cwd == ROOT else [str(BUS), *git_dirs(cwd)]
@@ -258,14 +270,14 @@ def run_agent(agent: str, prompt: str, cwd: Path) -> tuple[str, str | None, Path
     raise ValueError(f"no sé despertar a {agent}")
 
 
-def wake(agent: str, reply_to: dict, cwd: Path = ROOT) -> dict:
+def wake(agent: str, reply_to: dict, cwd: Path = ROOT, model: str | None = None) -> dict:
     depth = int(os.environ.get("AGENTBUS_DEPTH", "0"))
     if depth >= MAX_DEPTH:
         raise RuntimeError(f"profundidad máxima de anidamiento ({MAX_DEPTH}) alcanzada; usa `bus send` en su lugar")
     msgs = unread(agent, cwd)
     if not msgs:
         msgs = [reply_to]
-    reply, sid, log = run_agent(agent, build_prompt(agent, msgs, reply_to, cwd), cwd)
+    reply, sid, log = run_agent(agent, build_prompt(agent, msgs, reply_to, cwd), cwd, model)
     with locked():
         sessions = load_json(SESS, {})
         if sid:
@@ -316,6 +328,7 @@ def main() -> None:
     a.add_argument("--thread")
     a.add_argument("--type", default="task", choices=("msg", "task", "question", "review"))
     a.add_argument("--cwd", help="directorio de trabajo del agente (su worktree); por defecto la raíz")
+    a.add_argument("--model", help="modelo solo para esta llamada (agy: `agy models`)")
     a.add_argument("text", nargs="*")
 
     w = sub.add_parser("wake", help="despertar a un agente con su bandeja pendiente, sin mensaje nuevo")
@@ -346,7 +359,7 @@ def main() -> None:
         m = post(args.frm or default_from(), args.agent, body_arg(args.text), args.thread, args.type,
                  cwd=workdir(args.cwd))
         print(f"enviado #{m['id']} -> {args.agent}; esperando respuesta...", file=sys.stderr)
-        r = wake(args.agent, m, workdir(args.cwd))
+        r = wake(args.agent, m, workdir(args.cwd), args.model)
         print(fmt(r), end="")
         print(f"(log: {r['log']})", file=sys.stderr)
 

@@ -168,15 +168,6 @@ wait_first_frame() {
     return 1
 }
 
-wait_next_frame() {
-    local log=$1 previous=$2 deadline=$((SECONDS + 5))
-    while ((SECONDS < deadline)); do
-        (( $(frame_count "$log") > previous )) && return 0
-        sleep 0.01
-    done
-    return 1
-}
-
 launch_term() {
     local log=$1 pidfile=$2
     : > "$log"
@@ -271,37 +262,69 @@ CPU_AFTER=$(cpu_seconds "$TERM_PID")
 FRAMES_AFTER=$(frame_count "$START_LOG")
 CPU_IDLE=$(python3 -c 'import sys; d=float(sys.argv[1])-float(sys.argv[2]); t=(int(sys.argv[3])-int(sys.argv[4]))/1e9; print(f"{100*d/t:.3f}")' "$CPU_AFTER" "$CPU_BEFORE" "$CPU_END_NS" "$CPU_START_NS")
 
-BASELINE_SAMPLES=()
-LATENCY_NOTE=
-for _ in {1..5}; do
-    began=$(monotonic_ns)
-    if ! "$TERMCTL_BIN" --socket "$TERM_SOCKET_PATH" list >/dev/null 2>&1; then
-        LATENCY_NOTE='termctl list falló al medir la base'
-        break
-    fi
-    ended=$(monotonic_ns)
-    BASELINE_SAMPLES+=("$((ended - began))")
-done
-LATENCY_SAMPLES=()
-for opacity in 0.91 0.92 0.93 0.94 0.95; do
-    previous=$(frame_count "$START_LOG")
-    began=$(monotonic_ns)
-    if ! "$TERMCTL_BIN" --socket "$TERM_SOCKET_PATH" run window.opacity "$opacity" >/dev/null 2>&1; then
-        LATENCY_NOTE='termctl no pudo conectar con la instancia'
-        break
-    fi
-    if ! wait_next_frame "$START_LOG" "$previous"; then
-        LATENCY_NOTE='no apareció un frame después del comando'
-        break
-    fi
-    ended=$(monotonic_ns)
-    LATENCY_SAMPLES+=("$((ended - began))")
-done
-if [[ ${#LATENCY_SAMPLES[@]} -gt 0 ]]; then
-    LATENCY_MS=$(printf '%s\n' "${LATENCY_SAMPLES[@]}" | python3 -c 'import statistics,sys; print(f"{statistics.median(map(int,sys.stdin)) / 1e6:.3f}")')
-    if [[ ${#BASELINE_SAMPLES[@]} -gt 0 ]]; then
-        BASELINE_MS=$(printf '%s\n' "${BASELINE_SAMPLES[@]}" | python3 -c 'import statistics,sys; print(f"{statistics.median(map(int,sys.stdin)) / 1e6:.3f}")')
-        ADJUSTED_MS=$(python3 -c 'import sys; print(f"{max(0.0, float(sys.argv[1])-float(sys.argv[2])):.3f}")' "$LATENCY_MS" "$BASELINE_MS")
+MEASUREMENTS=$(python3 - "$TERMCTL_BIN" "$TERM_SOCKET_PATH" "$START_LOG" <<'PY'
+import re
+import statistics
+import subprocess
+import sys
+import time
+
+termctl, socket_path, log_path = sys.argv[1:]
+baseline = []
+latency = []
+note = ""
+frame = re.compile(rb"frame [0-9]+ at ")
+
+with open(log_path, "rb") as log:
+    for _ in range(5):
+        began = time.perf_counter_ns()
+        result = subprocess.run(
+            [termctl, "--socket", socket_path, "list"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if result.returncode:
+            note = "termctl list falló al medir la base"
+            break
+        baseline.append(time.perf_counter_ns() - began)
+
+    if not note:
+        for opacity in ("0.91", "0.92", "0.93", "0.94", "0.95"):
+            log.seek(0, 2)
+            offset = log.tell()
+            began = time.perf_counter_ns()
+            result = subprocess.run(
+                [termctl, "--socket", socket_path, "run", "window.opacity", opacity],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if result.returncode:
+                note = "termctl no pudo conectar con la instancia"
+                break
+            deadline = time.perf_counter() + 5
+            found = False
+            while time.perf_counter() < deadline:
+                log.seek(offset)
+                lines = log.read()
+                if any(frame.search(line) for line in lines.splitlines()):
+                    found = True
+                    break
+                time.sleep(0.001)
+            if not found:
+                note = "no apareció un frame después del comando"
+                break
+            latency.append(time.perf_counter_ns() - began)
+
+median_ms = lambda samples: f"{statistics.median(samples) / 1e6:.3f}" if samples else ""
+base_ms = median_ms(baseline)
+latency_ms = median_ms(latency)
+adjusted_ms = f"{max(0.0, float(latency_ms) - float(base_ms)):.3f}" if base_ms and latency_ms else ""
+print("|".join((base_ms, latency_ms, adjusted_ms, note)))
+PY
+)
+IFS='|' read -r BASELINE_MS LATENCY_MS ADJUSTED_MS LATENCY_NOTE <<< "$MEASUREMENTS"
+if [[ -n $LATENCY_MS ]]; then
+    if [[ -n $BASELINE_MS ]]; then
         LATENCY_RESULT="cota superior del proxy: termctl→frame ${LATENCY_MS} ms; base termctl list ${BASELINE_MS} ms; diferencia ${ADJUSTED_MS} ms (medianas)"
     else
         LATENCY_RESULT="sin base; termctl→frame ${LATENCY_MS} ms"
@@ -398,7 +421,7 @@ Configuración y estado: directorios temporales XDG; panel central shell. Ventan
 | Arranque hasta primer fotograma | < 50 ms | ${FIRST_FRAME_MS} ms (resolución 10 ms) | Desde Instant::now() al inicio de main hasta el log posterior a render_frame | $SHA | $MACHINE |
 | CPU en reposo | 0 % | ${CPU_IDLE} %; frames ${FRAMES_BEFORE}→${FRAMES_AFTER} durante ${IDLE_SECONDS} s | CPU del proceso durante intervalo tras ${WARMUP_SECONDS} s de calentamiento; ps /proc | $SHA | $MACHINE |
 | Memoria con un panel | < 60 MB | ${RSS_MIB} MiB RSS; ${ANON_RESULT} | ps -o rss tras primer frame y calentamiento; smaps_rollup en Linux | $SHA | $MACHINE |
-| Retardo tecla→píxel | < 10 ms | ${LATENCY_RESULT} | termctl list para base; termctl run window.opacity hasta siguiente frame. Cota superior de un proxy IPC→render: incluye arranque de termctl y sondeo de frames cada 10 ms; no es tecla física | $SHA | $MACHINE |
+| Retardo tecla→píxel | < 10 ms | ${LATENCY_RESULT} | termctl list para base; termctl run window.opacity hasta siguiente frame. Cota superior de un proxy IPC→render: incluye arranque de termctl y sondeo de frames cada 1 ms, que añade ≤1 ms; no es tecla física | $SHA | $MACHINE |
 | cat de 100 MB | no más lento que Alacritty | ${CAT_RESULT} | cat de ${CAT_BYTES} bytes ASCII por PTY; tiempo de escritura/completado medido con CLOCK_MONOTONIC dentro del hijo | $SHA | $MACHINE |
 | Binario con todos los módulos | < 15 MB | ${BIN_MIB} MiB (${BIN_BYTES} bytes) | cargo build -p term-app -p termctl --release --all-features; stat target/release/term; compilado sin strip | $SHA | $MACHINE |
 

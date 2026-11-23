@@ -14,7 +14,6 @@ Se edita y commitea **antes** de lanzar y al terminar un agente. Si unas rutas a
 
 | Agente | Orquestador | Encargo | Rutas | Worktree | Desde |
 |---|---|---|---|---|---|
-| codex (3) | claude principal | P-2 | `crates/termctl/`, `crates/term-ipc/` (cliente; I-1 toca el cierre del servidor) | `~/dev/terminal-wt/codex-3` | 2026-11-23 |
 | codex | claude principal | L-1 | `modules/mod-tabs/`; enganche `tabs` en `crates/term-app/{Cargo.toml,src/main.rs}`; tokens `tabs.*` en `themes/base.toml` | `~/dev/terminal-wt/codex` | 2026-11-23 |
 
 ## Avisos
