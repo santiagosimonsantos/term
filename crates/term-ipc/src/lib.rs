@@ -367,6 +367,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc::Receiver;
+    use std::time::Instant;
 
     fn tmp(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("term-ipc-{tag}-{}", std::process::id()));
@@ -551,6 +552,19 @@ mod tests {
         drop(server);
         drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
         assert!(path.exists());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match sys::connect(&path) {
+                Err(err) if err.kind() == io::ErrorKind::ConnectionRefused => break,
+                Err(err) => panic!("unexpected error probing stale socket: {err}"),
+                Ok(stream) => drop(stream),
+            }
+            assert!(
+                Instant::now() < deadline,
+                "stale socket kept accepting connections"
+            );
+            thread::yield_now();
+        }
         let (server, _rx, _w) = start(&dir);
         assert!(Client::connect(server.socket_path()).is_ok());
         drop(server);

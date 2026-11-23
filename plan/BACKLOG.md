@@ -50,9 +50,9 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 | Id | Qué | Criterio observable | Estado |
 |---|---|---|---|
 | F-1 | Uso por cuenta siempre visible | % 5 h y 7 d de cada `CLAUDE_CONFIG_DIR` con `usage-last.json`; color al umbral; aviso al tope | hecho (dbee1f8; mod-usage + segmento usage, evidence/claude/a4-usage.png) |
-| F-2 | Estado por panel desde hooks | un script de hooks escribe `<estado>/<pane>.json` (`~/.local/state/term/` o `~/Library/Application Support/term/`): cuenta, modelo, esfuerzo, % contexto, cwd/rama, estado; la barra lateral lo pinta | datos hechos (A-1 990b929 hooks Claude/codex/agy; A-2 2329572 mod-agents); vista en curso (G-1, agy) |
+| F-2 | Estado por panel desde hooks | un script de hooks escribe `<estado>/<pane>.json` (`~/.local/state/term/` o `~/Library/Application Support/term/`): cuenta, modelo, esfuerzo, % contexto, cwd/rama, estado; la barra lateral lo pinta | hecho (A-1 hooks Claude/codex/agy; A-2 mod-agents 2329572; G-1 barra lateral a05dc52, evidence/claude/g1-sidebar-agentes.png) |
 | F-3 | Saltar al panel que te necesita | cola de paneles esperando; una tecla va al siguiente | hecho (2329572; agents.next-waiting en mod-agents) |
-| F-4 | Respuestas rápidas | tecla/menú manda «sigue», «dale», «para»… a un panel o a todos los que esperan | abierto · tanda 3a: codex-2 (A-2) + codex-3 (A-3) |
+| F-4 | Respuestas rápidas | tecla/menú manda «sigue», «dale», «para»… a un panel o a todos los que esperan | hecho (A-2 agents.reply 2329572 + A-3 shell.send --submit e0dfacd; texto filtrado de ESC/C0/C1 en bracketed paste) |
 | F-5 | Lanzador único | `nuevo <cuenta> <repo> <rama>`: worktree + panel con nombre + agente con su config; color por cuenta | abierto |
 | F-6 | Buzón en la barra | no leídos por destinatario (`orq-msg`, `./bus`); panel para leer | abierto |
 | F-7 | Registro de enjambre derivado | tabla agente / rutas / worktree desde paneles vivos; borrador para `ENJAMBRE.md` | abierto |
@@ -61,7 +61,7 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 | F-10 | `resume` entre cuentas | buscar sesiones y reanudar con la cuenta correcta | abierto |
 | F-11 | Restauración selectiva | restaurar solo paneles con agente vivo | en pausa (usuario, 2026-11-23) |
 | F-12 | Notificación nativa con contexto | «<agente> terminó / CI rojo»; clic → panel | hecho en Linux (07c3b2e; notify-send, clic → panel). macOS: se muestra pero el clic no vuelve (osascript; UNUserNotificationCenter exige app firmada). En vivo: sin probar (pendiente de permiso del usuario) |
-| F-13 | Pegado grande a fichero | pegados largos → fichero temporal y se manda la ruta | abierto · tanda 3a: codex-3 (A-3) |
+| F-13 | Pegado grande a fichero | pegados largos → fichero temporal y se manda la ruta | hecho (e0dfacd; pegado grande a fichero privado 0600 en dir 0700) |
 | F-14 | CI por panel | estado de CI de la rama del panel | abierto |
 
 ## Ola 4: extras

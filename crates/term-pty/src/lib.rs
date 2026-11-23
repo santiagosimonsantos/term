@@ -2,4 +2,4 @@
 mod unix;
 
 #[cfg(unix)]
-pub use unix::{Pty, SpawnOptions};
+pub use unix::{Pty, SpawnOptions, private_file};
