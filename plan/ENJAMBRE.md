@@ -9,6 +9,7 @@ Se edita y commitea **antes** de lanzar y al terminar un agente. Si unas rutas a
 | Sesión | Cuenta (`CLAUDE_CONFIG_DIR`) | Desde | Tope de uso |
 |---|---|---|---|
 | claude principal (2026-11-23) | `~/.claude` | 2026-11-23 | guardia 5 h de la skill (uso: sin datos) |
+| claude macOS (2026-11-23, `~/dev/term`, Apple M5) | `~/.claude` | 2026-11-23 | guardia 5 h (al entrar: 5 h 64 %, 7 d 60 %) |
 
 ## Agentes activos
 
