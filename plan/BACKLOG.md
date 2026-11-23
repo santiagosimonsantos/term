@@ -57,7 +57,7 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 | F-6 | Buzón en la barra | no leídos por destinatario (`orq-msg`, `./bus`); panel para leer | abierto |
 | F-7 | Registro de enjambre derivado | tabla agente / rutas / worktree desde paneles vivos; borrador para `ENJAMBRE.md` | abierto |
 | F-8 | Recolector de worktrees | estado (mezclado, prunable, sin agente, sucio); borrado en lote solo con confirmación | abierto |
-| F-9 | Aviso de colisión | dos paneles editan la misma ruta → aviso | abierto |
+| F-9 | Aviso de colisión | dos paneles editan la misma ruta → aviso | hecho (G-3, mod-agents: git status por repo cada 3 s con ≥2 paneles; collisions en agents.state + Notify) |
 | F-10 | `resume` entre cuentas | buscar sesiones y reanudar con la cuenta correcta | abierto |
 | F-11 | Restauración selectiva | restaurar solo paneles con agente vivo | en pausa (usuario, 2026-11-23) |
 | F-12 | Notificación nativa con contexto | «<agente> terminó / CI rojo»; clic → panel | hecho en Linux (07c3b2e; notify-send, clic → panel). macOS: se muestra pero el clic no vuelve (osascript; UNUserNotificationCenter exige app firmada). En vivo: sin probar (pendiente de permiso del usuario) |
