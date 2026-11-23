@@ -225,7 +225,7 @@ START_LOG=$TMP/start.log
 PID_FILE=$TMP/term.pid
 launch_term "$START_LOG" "$PID_FILE"
 FIRST_FRAME_S=$(sed -n 's/.*frame 1 at \([0-9.][0-9.]*\)s.*/\1/p' "$START_LOG" | head -n 1)
-FIRST_FRAME_MS=$(python3 -c 'import sys; print(f"{float(sys.argv[1])*1000:.3f}")' "$FIRST_FRAME_S")
+FIRST_FRAME_MS=$(python3 -c 'import sys; print(f"{round(float(sys.argv[1])*100)*10:.0f}")' "$FIRST_FRAME_S")
 sleep "$WARMUP_SECONDS"
 RSS_KB=$(ps -o rss= -p "$TERM_PID" | tr -d ' ')
 RSS_MIB=$(python3 -c 'import sys; print(f"{int(sys.argv[1])/1024:.2f}")' "$RSS_KB")
@@ -346,14 +346,14 @@ Configuración y estado: directorios temporales XDG; panel central shell. Ventan
 
 | Medida | Objetivo | Resultado | Comando / método | SHA | Máquina |
 |---|---:|---|---|---|---|
-| Arranque hasta primer fotograma | < 50 ms | ${FIRST_FRAME_MS} ms | TERM_DEBUG=1; tiempo desde inicio del proceso hasta el log posterior a render_frame | $SHA | $MACHINE |
+| Arranque hasta primer fotograma | < 50 ms | ${FIRST_FRAME_MS} ms (resolución 10 ms) | TERM_DEBUG=1; tiempo desde inicio del proceso hasta el log posterior a render_frame | $SHA | $MACHINE |
 | CPU en reposo | 0 % | ${CPU_IDLE} %; frames ${FRAMES_BEFORE}→${FRAMES_AFTER} durante ${IDLE_SECONDS} s | CPU del proceso durante intervalo tras ${WARMUP_SECONDS} s de calentamiento; ps /proc | $SHA | $MACHINE |
 | Memoria con un panel | < 60 MB | ${RSS_MIB} MiB RSS | ps -o rss tras primer frame y calentamiento | $SHA | $MACHINE |
 | Retardo tecla→píxel | < 10 ms | ${LATENCY_RESULT} | termctl run window.opacity; reloj hasta el siguiente frame. Proxy de despacho→render, no inyección de tecla física | $SHA | $MACHINE |
 | cat de 100 MB | no más lento que Alacritty | ${CAT_RESULT} | cat de ${CAT_BYTES} bytes ASCII por PTY; tiempo de escritura/completado medido con CLOCK_MONOTONIC dentro del hijo | $SHA | $MACHINE |
 | Binario con todos los módulos | < 15 MB | ${BIN_MIB} MiB (${BIN_BYTES} bytes) | cargo build -p term-app -p termctl --release --all-features; stat target/release/term | $SHA | $MACHINE |
 
-La fila de latencia no mide una tecla física: no hay API de inyección de teclado en termctl y el banco no envía pulsaciones a ventanas. El proxy IPC→frame incluye el despacho del comando y el render del fotograma. En macOS, repetir el mismo comando; se guarda como `$DATE-macos.md`.
+La fila de latencia no mide una tecla física: no hay API de inyección de teclado en termctl y el banco no envía pulsaciones a ventanas. El proxy IPC→frame incluye el despacho del comando y el render del fotograma. En macOS, repetir el mismo comando; se guarda como DATE-macos.md.
 EOF
 
 printf 'Informe: %s\n' "${REPORT#$ROOT/}"
