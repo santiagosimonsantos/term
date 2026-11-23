@@ -8,3 +8,4 @@ publish.workspace = true
 term-core = { path = "../term-core" }
 serde_json.workspace = true
 libc = "0.2"
+signal-hook = "0.4"
