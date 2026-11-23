@@ -134,6 +134,12 @@ impl Module for ShellModule {
             return None;
         }
         let slot = cx.slot.map(|slot| slot.0)?;
+        if let Some(title) = config.get("title").and_then(serde_json::Value::as_str) {
+            cx.publish(
+                "pane.title",
+                serde_json::json!({ "slot": slot, "title": title }),
+            );
+        }
         Some(Box::new(make_shell(
             config,
             slot,
@@ -777,6 +783,18 @@ fn spawn_options(config: &serde_json::Value) -> SpawnOptions {
             .filter_map(serde_json::Value::as_str)
             .map(OsString::from)
             .collect();
+    }
+    if let Some(cwd) = config.get("cwd").and_then(serde_json::Value::as_str) {
+        options.cwd = Some(PathBuf::from(cwd));
+    }
+    if let Some(env) = config.get("env").and_then(serde_json::Value::as_object) {
+        for (key, value) in env {
+            if let Some(value) = value.as_str() {
+                options
+                    .env
+                    .insert(OsString::from(key), OsString::from(value));
+            }
+        }
     }
     options
 }
