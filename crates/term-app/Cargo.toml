@@ -19,11 +19,9 @@ wgpu = "25"
 mod-shell = { path = "../../modules/mod-shell", optional = true }
 mod-sidebar = { path = "../../modules/mod-sidebar", optional = true }
 mod-statusbar = { path = "../../modules/mod-statusbar", optional = true }
-||||||| 6abd407
 
 [features]
 default = ["mod-shell", "sidebar", "statusbar"]
 mod-shell = ["dep:mod-shell"]
 sidebar = ["dep:mod-sidebar"]
 statusbar = ["dep:mod-statusbar"]
-||||||| 6abd407

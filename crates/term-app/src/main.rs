@@ -21,7 +21,6 @@ fn modules() -> Vec<Box<dyn Module>> {
         Box::new(mod_sidebar::SidebarModule),
         #[cfg(feature = "statusbar")]
         Box::new(mod_statusbar::StatusbarModule),
-||||||| 6abd407
     ]
 }
 
