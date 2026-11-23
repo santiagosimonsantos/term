@@ -42,6 +42,8 @@ struct Monitor {
     stop: Arc<AtomicBool>,
     wake: mpsc::Sender<notify::Result<Event>>,
     thread: Option<JoinHandle<()>>,
+    #[cfg(test)]
+    exited: Arc<AtomicBool>,
 }
 
 impl Drop for Monitor {
@@ -51,6 +53,16 @@ impl Drop for Monitor {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+#[cfg(test)]
+struct ExitGuard(Arc<AtomicBool>);
+
+#[cfg(test)]
+impl Drop for ExitGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
     }
 }
 
@@ -187,11 +199,17 @@ fn ensure_watch(
 fn start_monitor(config: InboxConfig, shared: Arc<Mutex<Shared>>, waker: Waker) -> Option<Monitor> {
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = stop.clone();
+    #[cfg(test)]
+    let exited = Arc::new(AtomicBool::new(false));
+    #[cfg(test)]
+    let thread_exited = exited.clone();
     let (tx, rx) = mpsc::channel();
     let notify_tx = tx.clone();
     let thread = thread::Builder::new()
         .name("inbox-watcher".into())
         .spawn(move || {
+            #[cfg(test)]
+            let _exit_guard = ExitGuard(thread_exited);
             let mut watcher = match notify::recommended_watcher(move |result| {
                 let _ = notify_tx.send(result);
             }) {
@@ -226,6 +244,8 @@ fn start_monitor(config: InboxConfig, shared: Arc<Mutex<Shared>>, waker: Waker) 
         stop,
         wake: tx,
         thread: Some(thread),
+        #[cfg(test)]
+        exited,
     })
 }
 
@@ -336,11 +356,7 @@ fn count_bus(bus: &Path, counts: &mut Counts) {
     };
     let cursors = read_cursors(&bus.join("cursors"));
     let mut recipients: BTreeSet<String> = AGENTS.iter().map(|s| (*s).to_owned()).collect();
-    for key in cursors.keys() {
-        if !key.contains('@') {
-            recipients.insert(key.clone());
-        }
-    }
+    recipients.extend(cursors.keys().cloned());
 
     let mut msgs = Vec::new();
     for line in raw.lines() {
@@ -361,18 +377,17 @@ fn count_bus(bus: &Path, counts: &mut Counts) {
         if to != BROADCAST {
             recipients.insert(to.to_owned());
         }
-        let cwd = val.get("cwd").and_then(Value::as_str);
-        msgs.push((id, from.to_owned(), to.to_owned(), cwd.map(str::to_owned)));
+        msgs.push((id, from.to_owned(), to.to_owned()));
     }
 
-    for (id, from, to, cwd) in msgs {
+    for (id, from, to) in msgs {
         if to == BROADCAST {
             for agent in &recipients {
-                if agent != &from && id > cursor_for(&cursors, agent, cwd.as_deref()) {
+                if agent != &from && id > cursor_for(&cursors, agent) {
                     *counts.entry(agent.clone()).or_insert(0) += 1;
                 }
             }
-        } else if to != from && id > cursor_for(&cursors, &to, cwd.as_deref()) {
+        } else if to != from && id > cursor_for(&cursors, &to) {
             *counts.entry(to).or_insert(0) += 1;
         }
     }
@@ -391,7 +406,7 @@ fn read_cursors(dir: &Path) -> HashMap<String, u64> {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if name.starts_with('.') || name.ends_with(".tmp") {
+        if name.starts_with('.') || name.ends_with(".tmp") || name.contains('@') {
             continue;
         }
         if let Ok(text) = fs::read_to_string(&path) {
@@ -402,13 +417,7 @@ fn read_cursors(dir: &Path) -> HashMap<String, u64> {
     out
 }
 
-fn cursor_for(cursors: &HashMap<String, u64>, agent: &str, cwd: Option<&str>) -> u64 {
-    if let Some(cwd) = cwd.filter(|s| !s.is_empty()) {
-        let key = format!("{agent}@{}", cwd.replace('/', "_"));
-        if let Some(&id) = cursors.get(&key) {
-            return id;
-        }
-    }
+fn cursor_for(cursors: &HashMap<String, u64>, agent: &str) -> u64 {
     cursors.get(agent).copied().unwrap_or(0)
 }
 
@@ -501,6 +510,7 @@ mod tests {
 
         dir.write("bus/cursors/claude", "2");
         dir.write("bus/cursors/codex", "1");
+        dir.write("bus/cursors/codex@_wt_c", "5");
         dir.write(
             "bus/messages.jsonl",
             concat!(
@@ -513,7 +523,6 @@ mod tests {
                 "{\"id\":6,\"from\":\"agy\",\"to\":\"claude\"}\n",
             ),
         );
-        dir.write("bus/cursors/codex@_wt_c", "5");
 
         dir.write("orq/claude/20261123-01.md", "hi\n");
         dir.write("orq/claude/leidos/20261123-00.md", "read\n");
@@ -525,9 +534,41 @@ mod tests {
             orq: Some(orq),
         });
         assert_eq!(counts.get("claude"), Some(&3));
-        assert_eq!(counts.get("codex"), Some(&1));
+        assert_eq!(counts.get("codex"), Some(&2));
         assert_eq!(counts.get("agy"), Some(&1));
         assert!(!counts.contains_key("all"));
+    }
+
+    fn wait_until_published(
+        module: &mut InboxModule,
+        waker: &Waker,
+        wake_rx: &mpsc::Receiver<()>,
+        expected: Value,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut latest = None;
+        while Instant::now() < deadline {
+            let mut cx = Ctx::new(None, false, waker.clone());
+            module.on_bus(
+                &BusEvent {
+                    name: "app.sync".into(),
+                    payload: Value::Null,
+                },
+                &mut cx,
+            );
+            for effect in cx.take_effects() {
+                if let Effect::Publish(ev) = effect
+                    && ev.name == "inbox.changed"
+                {
+                    latest = Some(ev.payload);
+                }
+            }
+            if latest.as_ref() == Some(&expected) {
+                return;
+            }
+            let _ = wake_rx.recv_timeout(Duration::from_millis(25));
+        }
+        panic!("timed out waiting for {expected}, last seen: {latest:?}");
     }
 
     #[test]
@@ -541,11 +582,8 @@ mod tests {
             "{\"id\":1,\"from\":\"codex\",\"to\":\"claude\"}\n",
         );
 
-        let wakes = Arc::new(AtomicUsize::new(0));
         let (wake_tx, wake_rx) = mpsc::channel();
-        let wakes_clone = wakes.clone();
         let waker = Waker::new(move || {
-            wakes_clone.fetch_add(1, Ordering::SeqCst);
             let _ = wake_tx.send(());
         });
 
@@ -573,51 +611,70 @@ mod tests {
             "bus/messages.jsonl",
             "{\"id\":1,\"from\":\"codex\",\"to\":\"claude\"}\n{\"id\":2,\"from\":\"agy\",\"to\":\"all\"}\n",
         );
-        wake_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        let mut cx = Ctx::new(None, false, waker.clone());
-        module.on_bus(
-            &BusEvent {
-                name: "app.sync".into(),
-                payload: Value::Null,
-            },
-            &mut cx,
-        );
-        let effects = cx.take_effects();
-        assert_eq!(
-            effects,
-            vec![Effect::Publish(BusEvent {
-                name: "inbox.changed".into(),
-                payload: json!({"claude": 1, "codex": 1}),
-            })]
+        wait_until_published(
+            &mut module,
+            &waker,
+            &wake_rx,
+            json!({"claude": 1, "codex": 1}),
         );
 
-        let before = wakes.load(Ordering::SeqCst);
-        dir.write("bus/cursors/claude", "2");
-        dir.write("bus/cursors/codex", "2");
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while wakes.load(Ordering::SeqCst) == before && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert!(wakes.load(Ordering::SeqCst) > before);
-        let mut clear_cx = Ctx::new(None, false, waker);
+        let mut idle_cx = Ctx::new(None, false, waker.clone());
         module.on_bus(
             &BusEvent {
                 name: "app.sync".into(),
                 payload: Value::Null,
             },
-            &mut clear_cx,
+            &mut idle_cx,
         );
-        assert_eq!(
-            clear_cx.take_effects(),
-            vec![Effect::Publish(BusEvent {
-                name: "inbox.changed".into(),
-                payload: json!({}),
-            })]
-        );
+        assert!(idle_cx.take_effects().is_empty());
+
+        dir.write("bus/cursors/claude", "2");
+        dir.write("bus/cursors/codex", "2");
+        wait_until_published(&mut module, &waker, &wake_rx, json!({}));
     }
 
     #[test]
-    fn reload_with_same_config_keeps_watcher_and_missing_dirs_are_zero() {
+    fn reload_keeps_thread_on_same_config_and_stops_monitor_on_change() {
+        let dir = TempDir::new("reload");
+        let bus_a = dir.0.join("bus-a");
+        let bus_b = dir.0.join("bus-b");
+        dir.write("bus-a/messages.jsonl", "");
+        dir.write("bus-b/messages.jsonl", "");
+
+        let mut module = InboxModule::default();
+        let waker = Waker::new(|| {});
+        let cfg_a = json!({ "bus": bus_a.to_str().unwrap() });
+        let cfg_b = json!({ "bus": bus_b.to_str().unwrap() });
+
+        let mut cx = Ctx::new(None, false, waker.clone());
+        module.start(&cfg_a, &mut cx);
+        let monitor_a = module.monitor.as_ref().unwrap();
+        let thread_a = monitor_a.thread.as_ref().unwrap().thread().id();
+        let exited_a = monitor_a.exited.clone();
+        assert!(!exited_a.load(Ordering::SeqCst));
+
+        module.start(&cfg_a, &mut cx);
+        let monitor_same = module.monitor.as_ref().unwrap();
+        assert_eq!(
+            monitor_same.thread.as_ref().unwrap().thread().id(),
+            thread_a
+        );
+        assert!(!exited_a.load(Ordering::SeqCst));
+
+        module.start(&cfg_b, &mut cx);
+        assert!(exited_a.load(Ordering::SeqCst));
+        let monitor_b = module.monitor.as_ref().unwrap();
+        assert_ne!(monitor_b.thread.as_ref().unwrap().thread().id(), thread_a);
+        let exited_b = monitor_b.exited.clone();
+        assert!(!exited_b.load(Ordering::SeqCst));
+
+        module.start(&json!({}), &mut cx);
+        assert!(exited_b.load(Ordering::SeqCst));
+        assert!(module.monitor.is_none());
+    }
+
+    #[test]
+    fn missing_dirs_report_zero_without_creating_files() {
         let dir = TempDir::new("missing");
         let missing_bus = dir.0.join("no-bus");
         let missing_orq = dir.0.join("no-orq");
