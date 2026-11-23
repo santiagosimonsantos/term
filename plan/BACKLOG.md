@@ -51,7 +51,7 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 |---|---|---|---|
 | F-1 | Uso por cuenta siempre visible | % 5 h y 7 d de cada `CLAUDE_CONFIG_DIR` con `usage-last.json`; color al umbral; aviso al tope | hecho (dbee1f8; mod-usage + segmento usage, evidence/claude/a4-usage.png) |
 | F-2 | Estado por panel desde hooks | un script de hooks escribe `<estado>/<pane>.json` (`~/.local/state/term/` o `~/Library/Application Support/term/`): cuenta, modelo, esfuerzo, % contexto, cwd/rama, estado; la barra lateral lo pinta | abierto · tanda 3a: codex (A-1, A-2) + agy (G-1) |
-| F-3 | Saltar al panel que te necesita | cola de paneles esperando; una tecla va al siguiente | abierto · tanda 3a: codex-2 (A-2) |
+| F-3 | Saltar al panel que te necesita | cola de paneles esperando; una tecla va al siguiente | hecho (2329572; agents.next-waiting en mod-agents) |
 | F-4 | Respuestas rápidas | tecla/menú manda «sigue», «dale», «para»… a un panel o a todos los que esperan | abierto · tanda 3a: codex-2 (A-2) + codex-3 (A-3) |
 | F-5 | Lanzador único | `nuevo <cuenta> <repo> <rama>`: worktree + panel con nombre + agente con su config; color por cuenta | abierto |
 | F-6 | Buzón en la barra | no leídos por destinatario (`orq-msg`, `./bus`); panel para leer | abierto |

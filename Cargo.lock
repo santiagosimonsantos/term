@@ -1124,6 +1124,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mod-agents"
+version = "0.0.0"
+dependencies = [
+ "notify",
+ "serde_json",
+ "term-core",
+]
+
+[[package]]
 name = "mod-shell"
 version = "0.0.0"
 dependencies = [
@@ -2324,6 +2333,7 @@ dependencies = [
 name = "term-app"
 version = "0.0.0"
 dependencies = [
+ "mod-agents",
  "mod-shell",
  "mod-sidebar",
  "mod-statusbar",

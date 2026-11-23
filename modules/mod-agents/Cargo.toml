@@ -1,0 +1,10 @@
+[package]
+name = "mod-agents"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+notify = "8"
+term-core = { path = "../../crates/term-core" }
