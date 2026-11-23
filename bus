@@ -1,2 +1,2 @@
 #!/bin/sh
-exec python3 "$(dirname "$(readlink -f "$0")")/tools/agentbus/bus.py" "$@"
+exec python3 "${AGENTBUS_ROOT:-$(dirname "$(readlink -f "$0")")}/tools/agentbus/bus.py" "$@"

@@ -80,6 +80,8 @@ Mientras no haya remoto (decisión del usuario, `HANDOFF.md`): mismo flujo con `
 | `git stash` en worktree compartido perdió trabajo | nunca `git stash`; commit local |
 | Cifra sin fuente llegó a un compañero | toda cifra con fichero, comando, sha y fecha; si no hay medida, «sin medir» |
 | La herramienta en pruebas mandó teclas a una sesión real | pruebas solo en un `tmux -L at-test` propio, nunca en el servidor tmux del usuario |
+| Con dos codex vivos, uno leyó la bandeja compartida y contestó el encargo del otro | bandeja y cursor por worktree (`bus ask --cwd`); un worktree viejo coge el arreglo al mezclar `main` |
+| `grim -g` capturó la pantalla visible del usuario en vez del espacio 5 | capturas solo con `grim -T <stableId>` y shell neutra |
 
 ## 8. Agentes externos: codex y agy
 

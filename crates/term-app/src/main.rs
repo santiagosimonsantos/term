@@ -17,8 +17,11 @@ fn modules() -> Vec<Box<dyn Module>> {
     vec![
         #[cfg(feature = "mod-shell")]
         Box::new(mod_shell::ShellModule::default()),
+        #[cfg(feature = "sidebar")]
+        Box::new(mod_sidebar::SidebarModule),
         #[cfg(feature = "statusbar")]
         Box::new(mod_statusbar::StatusbarModule),
+||||||| 6abd407
     ]
 }
 
