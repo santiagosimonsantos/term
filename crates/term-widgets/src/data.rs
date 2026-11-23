@@ -1,6 +1,6 @@
 use term_core::{Point, Prim, Rect, Scene, Theme, Weight};
 
-use crate::display::{Badge, draw_badge};
+use crate::display::{Badge, badge_width, draw_badge};
 use crate::text::{TextMetrics, center_y, draw_text_fit, text_style};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -19,9 +19,10 @@ pub fn draw_table(
 ) -> Vec<(Rect, usize)> {
     let mut hits = Vec::new();
     let ncols = table
-        .headers
-        .len()
-        .max(table.rows.first().map_or(0, |r| r.len()));
+        .rows
+        .iter()
+        .map(|r| r.len())
+        .fold(table.headers.len(), usize::max);
     if ncols == 0 || area.w <= 0.0 || area.h <= 0.0 {
         return hits;
     }
@@ -184,9 +185,7 @@ pub fn draw_list(
         let pad_y = 4.0;
         let mut label_w = (row_rect.w - pad_x * 2.0).max(0.0);
         if let Some(badge_txt) = item.badge {
-            let badge_pad = (metrics.cell_width * 0.75).max(4.0);
-            let max_badge_w =
-                (row_rect.w * 0.4).min(metrics.text_width(badge_txt) + badge_pad * 2.0);
+            let max_badge_w = (row_rect.w * 0.4).min(badge_width(metrics, badge_txt));
             let badge_h = (metrics.cell_height + 4.0).min((row_h - pad_y * 2.0).max(0.0));
             if max_badge_w > 0.0 && badge_h > 0.0 {
                 let badge_area = Rect::new(
@@ -200,11 +199,7 @@ pub fn draw_list(
                     badge_area,
                     theme,
                     metrics,
-                    &Badge {
-                        text: badge_txt,
-                        bg_token: None,
-                        fg_token: None,
-                    },
+                    &Badge { text: badge_txt },
                 );
                 label_w = (pill.x - (row_rect.x + pad_x) - 6.0).max(0.0);
             }

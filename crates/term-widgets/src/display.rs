@@ -1,24 +1,14 @@
 use term_core::{Border, Point, Prim, Rect, Scene, Theme, Weight};
 
-use crate::text::{TextMetrics, center_y, draw_text_fit, text_style};
+use crate::text::{TextMetrics, center_y, draw_text_fit, text_style, truncate_ellipsis};
+
+const CARD_PADDING: f32 = 10.0;
+const CARD_RADIUS: f32 = 8.0;
+const TAB_GAP: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Card<'a> {
     pub title: Option<&'a str>,
-    pub padding: f32,
-    pub radius: f32,
-    pub show_border: bool,
-}
-
-impl Default for Card<'_> {
-    fn default() -> Self {
-        Self {
-            title: None,
-            padding: 10.0,
-            radius: 8.0,
-            show_border: true,
-        }
-    }
 }
 
 pub fn draw_card(
@@ -31,17 +21,16 @@ pub fn draw_card(
     if area.w <= 0.0 || area.h <= 0.0 {
         return Rect::new(area.x, area.y, 0.0, 0.0);
     }
-    let border = card.show_border.then(|| Border {
-        width: 1.0,
-        color: theme.color("widget.card.border"),
-    });
     scene.push(Prim::Rect {
         rect: area,
         fill: theme.color("widget.card.bg"),
-        radius: card.radius.max(0.0),
-        border,
+        radius: CARD_RADIUS,
+        border: Some(Border {
+            width: 1.0,
+            color: theme.color("widget.card.border"),
+        }),
     });
-    let mut inner = area.inset(card.padding.max(0.0));
+    let mut inner = area.inset(CARD_PADDING);
     if let Some(title) = card.title
         && inner.h >= metrics.cell_height
         && inner.w > 0.0
@@ -102,66 +91,60 @@ pub fn draw_big_number(
         text_style(big_size, Weight::Bold, val_color),
     );
 
-    if has_sub && area.h >= big_size + metrics.cell_height {
-        let sub_y = area.y + area.h - metrics.cell_height;
-        let sub_size = metrics.font_size();
-        match (stat.label, stat.delta) {
-            (Some(label), Some(delta)) => {
-                let delta_chars = delta.chars().count() as f32 * metrics.cell_width;
-                let delta_w = delta_chars.min(area.w * 0.45);
-                let label_w = (area.w - delta_w - metrics.cell_width).max(0.0);
-                draw_text_fit(
-                    scene,
-                    Point::new(area.x, sub_y),
-                    label_w,
-                    metrics.cell_width,
-                    label,
-                    text_style(sub_size, Weight::Regular, theme.color("widget.stat.label")),
-                );
-                let fitted_delta_w =
-                    crate::text::truncate_ellipsis(delta, delta_w, metrics.cell_width)
-                        .chars()
-                        .count() as f32
-                        * metrics.cell_width;
-                draw_text_fit(
-                    scene,
-                    Point::new(area.x + (area.w - fitted_delta_w).max(0.0), sub_y),
-                    delta_w,
-                    metrics.cell_width,
-                    delta,
-                    text_style(sub_size, Weight::Medium, theme.color("widget.stat.accent")),
-                );
-            }
-            (Some(label), None) => {
-                draw_text_fit(
-                    scene,
-                    Point::new(area.x, sub_y),
-                    area.w,
-                    metrics.cell_width,
-                    label,
-                    text_style(sub_size, Weight::Regular, theme.color("widget.stat.label")),
-                );
-            }
-            (None, Some(delta)) => {
-                draw_text_fit(
-                    scene,
-                    Point::new(area.x, sub_y),
-                    area.w,
-                    metrics.cell_width,
-                    delta,
-                    text_style(sub_size, Weight::Medium, theme.color("widget.stat.accent")),
-                );
-            }
-            (None, None) => {}
+    if !has_sub || area.h < big_size + metrics.cell_height {
+        return;
+    }
+
+    let sub_y = area.y + area.h - metrics.cell_height;
+    let sub_size = metrics.font_size();
+    let mut label_max_w = area.w;
+
+    if let Some(delta) = stat.delta {
+        let cap = if stat.label.is_some() {
+            area.w * 0.45
+        } else {
+            area.w
+        };
+        let fitted = truncate_ellipsis(delta, cap, metrics.cell_width);
+        let delta_w = fitted.chars().count() as f32 * metrics.cell_width;
+        if !fitted.is_empty() {
+            let x = if stat.label.is_some() {
+                area.x + (area.w - delta_w).max(0.0)
+            } else {
+                area.x
+            };
+            scene.text(
+                Point::new(x, sub_y),
+                fitted,
+                text_style(sub_size, Weight::Medium, theme.color("widget.stat.accent")),
+            );
+            label_max_w = (area.w - delta_w - metrics.cell_width).max(0.0);
         }
+    }
+
+    if let Some(label) = stat.label {
+        draw_text_fit(
+            scene,
+            Point::new(area.x, sub_y),
+            label_max_w,
+            metrics.cell_width,
+            label,
+            text_style(sub_size, Weight::Regular, theme.color("widget.stat.label")),
+        );
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Badge<'a> {
     pub text: &'a str,
-    pub bg_token: Option<&'a str>,
-    pub fg_token: Option<&'a str>,
+}
+
+pub(crate) fn badge_pad_x(metrics: TextMetrics) -> f32 {
+    (metrics.cell_width * 0.75).max(4.0)
+}
+
+pub(crate) fn badge_width(metrics: TextMetrics, text: &str) -> f32 {
+    metrics.text_width(text) + badge_pad_x(metrics) * 2.0
 }
 
 pub fn draw_badge(
@@ -174,14 +157,13 @@ pub fn draw_badge(
     if area.w <= 0.0 || area.h <= 0.0 {
         return Rect::new(area.x, area.y, 0.0, 0.0);
     }
-    let pad_x = (metrics.cell_width * 0.75).max(4.0);
-    let ideal_w = metrics.text_width(badge.text) + pad_x * 2.0;
-    let w = ideal_w.min(area.w);
+    let pad_x = badge_pad_x(metrics);
+    let w = badge_width(metrics, badge.text).min(area.w);
     let h = (metrics.cell_height + 4.0).min(area.h);
     let pill = Rect::new(area.x, area.y + ((area.h - h) * 0.5).max(0.0), w, h);
     scene.push(Prim::Rect {
         rect: pill,
-        fill: theme.color(badge.bg_token.unwrap_or("widget.badge.bg")),
+        fill: theme.color("widget.badge.bg"),
         radius: h * 0.5,
         border: Some(Border {
             width: 1.0,
@@ -199,7 +181,7 @@ pub fn draw_badge(
         text_style(
             metrics.font_size(),
             Weight::Medium,
-            theme.color(badge.fg_token.unwrap_or("widget.badge.fg")),
+            theme.color("widget.badge.fg"),
         ),
     );
     pill
@@ -269,20 +251,18 @@ pub fn draw_tab_strip(
     theme: &Theme,
     metrics: TextMetrics,
     tabs: &[Button<'_>],
-    gap: f32,
 ) -> Vec<(Rect, usize)> {
     let mut hits = Vec::new();
     if tabs.is_empty() || area.w <= 0.0 || area.h <= 0.0 {
         return hits;
     }
-    let gap = gap.max(0.0);
-    let total_gap = gap * (tabs.len().saturating_sub(1)) as f32;
+    let total_gap = TAB_GAP * (tabs.len().saturating_sub(1)) as f32;
     let tab_w = ((area.w - total_gap) / tabs.len() as f32).floor();
     if tab_w <= 0.0 {
         return hits;
     }
     for (idx, tab) in tabs.iter().enumerate() {
-        let x = area.x + idx as f32 * (tab_w + gap);
+        let x = area.x + idx as f32 * (tab_w + TAB_GAP);
         let w = if idx + 1 == tabs.len() {
             (area.x + area.w - x).max(0.0)
         } else {

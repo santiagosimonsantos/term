@@ -1,18 +1,9 @@
-use term_core::{Color, Point, Rect, Scene, TextStyle, Weight};
+use term_core::{Color, Point, Rect, Scene, TextStyle};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextMetrics {
     pub cell_width: f32,
     pub cell_height: f32,
-}
-
-impl Default for TextMetrics {
-    fn default() -> Self {
-        Self {
-            cell_width: 8.0,
-            cell_height: 16.0,
-        }
-    }
 }
 
 impl TextMetrics {
@@ -59,15 +50,14 @@ pub(crate) fn draw_text_fit(
     cell_width: f32,
     text: &str,
     style: TextStyle,
-) -> String {
+) {
     let fitted = truncate_ellipsis(text, max_width, cell_width);
     if !fitted.is_empty() {
-        scene.text(pos, fitted.clone(), style);
+        scene.text(pos, fitted, style);
     }
-    fitted
 }
 
-pub(crate) fn text_style(size: f32, weight: Weight, color: Color) -> TextStyle {
+pub(crate) fn text_style(size: f32, weight: term_core::Weight, color: Color) -> TextStyle {
     TextStyle {
         family: None,
         size,
