@@ -1320,7 +1320,7 @@ term.key("ctrl+j", "lua.nuevo")"#,
     app.input(key("ctrl+k"));
     assert_eq!(log(&shared), ["probe key focused=true"]);
     app.input(key("ctrl+j"));
-    settle(&mut app, &|a| !shared.borrow().log.is_empty());
+    settle(&mut app, &|_| !shared.borrow().log.is_empty());
     assert_eq!(log(&shared), ["cmd probe.ping"]);
     fs::remove_dir_all(&dir).unwrap();
 }
