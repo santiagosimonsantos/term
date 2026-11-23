@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -15,7 +15,11 @@ use term_core::{
 const PREFIX: &str = "lua.";
 const SYNC: &str = "app.sync";
 const BUDGET: Duration = Duration::from_millis(50);
+const MEM_LIMIT: usize = 256 * 1024 * 1024;
 const JOIN_WAIT: Duration = Duration::from_millis(200);
+const ABORT_NONE: u8 = 0;
+const ABORT_TIMEOUT: u8 = 1;
+const ABORT_MEMORY: u8 = 2;
 
 /// Runs `init.lua` in its own thread; the draw thread only queues jobs and drains effects.
 pub struct ScriptModule {
@@ -61,7 +65,7 @@ struct Shared {
 
 struct Budget {
     deadline: Mutex<Instant>,
-    aborted: AtomicBool,
+    aborted: AtomicU8,
     stop: Arc<AtomicBool>,
 }
 
@@ -69,14 +73,14 @@ impl Budget {
     fn new(stop: Arc<AtomicBool>) -> Budget {
         Budget {
             deadline: Mutex::new(Instant::now() + BUDGET),
-            aborted: AtomicBool::new(false),
+            aborted: AtomicU8::new(ABORT_NONE),
             stop,
         }
     }
 
     fn reset(&self) {
         *self.deadline.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now() + BUDGET;
-        self.aborted.store(false, Ordering::Relaxed);
+        self.aborted.store(ABORT_NONE, Ordering::Relaxed);
     }
 
     fn stopped(&self) -> bool {
@@ -84,17 +88,27 @@ impl Budget {
     }
 
     fn aborted(&self) -> bool {
-        self.aborted.load(Ordering::Relaxed)
+        self.aborted.load(Ordering::Relaxed) != ABORT_NONE
+    }
+
+    fn abort_memory(&self) -> mlua::Error {
+        self.aborted.store(ABORT_MEMORY, Ordering::Relaxed);
+        mlua::Error::MemoryError("memory limit exceeded (256 MiB)".into())
     }
 
     fn check(&self) -> mlua::Result<()> {
         if self.stopped() {
-            self.aborted.store(true, Ordering::Relaxed);
+            self.aborted.store(ABORT_TIMEOUT, Ordering::Relaxed);
             return Err(mlua::Error::runtime("script reloaded"));
         }
+        match self.aborted.load(Ordering::Relaxed) {
+            ABORT_MEMORY => return Err(self.abort_memory()),
+            ABORT_TIMEOUT => return Err(mlua::Error::runtime("took longer than 50 ms")),
+            _ => {}
+        }
         let deadline = *self.deadline.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.aborted() || Instant::now() >= deadline {
-            self.aborted.store(true, Ordering::Relaxed);
+        if Instant::now() >= deadline {
+            self.aborted.store(ABORT_TIMEOUT, Ordering::Relaxed);
             return Err(mlua::Error::runtime("took longer than 50 ms"));
         }
         Ok(())
@@ -277,6 +291,7 @@ impl Vm {
         notified: bool,
     ) -> mlua::Result<Vm> {
         let lua = Lua::new();
+        lua.set_memory_limit(MEM_LIMIT)?;
         let budget = Arc::new(Budget::new(stop));
         let b = budget.clone();
         lua.set_global_hook(
@@ -414,7 +429,11 @@ impl Vm {
         match f(&self.lua) {
             Ok(()) if self.budget.aborted() => {
                 if !self.budget.stopped() {
-                    self.fail(what, "took longer than 50 ms");
+                    let msg = match self.budget.aborted.load(Ordering::Relaxed) {
+                        ABORT_MEMORY => "memory limit exceeded (256 MiB)",
+                        _ => "took longer than 50 ms",
+                    };
+                    self.fail(what, msg);
                     self.discard = true;
                 }
             }
@@ -422,6 +441,14 @@ impl Vm {
             Err(e) => {
                 if !self.budget.stopped() {
                     self.fail(what, &e.to_string());
+                    if matches!(e, mlua::Error::MemoryError(_))
+                        || self.budget.aborted.load(Ordering::Relaxed) == ABORT_MEMORY
+                    {
+                        let _ = self.lua.gc_collect();
+                        if self.lua.used_memory() > MEM_LIMIT / 2 {
+                            self.discard = true;
+                        }
+                    }
                 }
             }
         }
@@ -446,6 +473,33 @@ impl Vm {
     }
 }
 
+fn is_mem_err_val(v: &mlua::Value) -> bool {
+    matches!(v, mlua::Value::String(s) if s.as_bytes().as_ref() == b"not enough memory")
+}
+
+fn check_protected(res: mlua::Result<MultiValue>, b: &Budget) -> mlua::Result<MultiValue> {
+    match res {
+        Err(mlua::Error::MemoryError(_)) => Err(b.abort_memory()),
+        Err(e) => {
+            if b.aborted() {
+                b.check()?;
+            }
+            Err(e)
+        }
+        Ok(vals) => {
+            if vals.front() == Some(&mlua::Value::Boolean(false))
+                && vals.get(1).is_some_and(is_mem_err_val)
+            {
+                return Err(b.abort_memory());
+            }
+            if b.aborted() {
+                b.check()?;
+            }
+            Ok(vals)
+        }
+    }
+}
+
 fn wrap_protected(lua: &Lua, budget: &Arc<Budget>) -> mlua::Result<()> {
     let globals = lua.globals();
 
@@ -455,11 +509,7 @@ fn wrap_protected(lua: &Lua, budget: &Arc<Budget>) -> mlua::Result<()> {
         "pcall",
         lua.create_function(move |_, args: MultiValue| {
             b.check()?;
-            let res: MultiValue = raw_pcall.call(args)?;
-            if b.aborted() {
-                b.check()?;
-            }
-            Ok(res)
+            check_protected(raw_pcall.call(args), &b)
         })?,
     )?;
 
@@ -474,6 +524,10 @@ fn wrap_protected(lua: &Lua, budget: &Arc<Budget>) -> mlua::Result<()> {
                 Some(mlua::Value::Function(h)) => {
                     let bh = b.clone();
                     mlua::Value::Function(lua.create_function(move |_, err: mlua::Value| {
+                        if is_mem_err_val(&err) {
+                            let _ = bh.abort_memory();
+                            return Ok(err);
+                        }
                         if bh.aborted() {
                             return Ok(err);
                         }
@@ -487,11 +541,7 @@ fn wrap_protected(lua: &Lua, budget: &Arc<Budget>) -> mlua::Result<()> {
             call_args.push_back(f);
             call_args.push_back(msgh);
             call_args.extend(args);
-            let res: MultiValue = raw_xpcall.call(call_args)?;
-            if b.aborted() {
-                b.check()?;
-            }
-            Ok(res)
+            check_protected(raw_xpcall.call(call_args), &b)
         })?,
     )?;
 
@@ -503,11 +553,7 @@ fn wrap_protected(lua: &Lua, budget: &Arc<Budget>) -> mlua::Result<()> {
             "resume",
             lua.create_function(move |_, args: MultiValue| {
                 b.check()?;
-                let res: MultiValue = raw_resume.call(args)?;
-                if b.aborted() {
-                    b.check()?;
-                }
-                Ok(res)
+                check_protected(raw_resume.call(args), &b)
             })?,
         )?;
     }

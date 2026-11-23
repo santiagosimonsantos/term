@@ -296,6 +296,128 @@ end)"#,
 }
 
 #[test]
+fn memory_limit_cuts_string_rep_and_pcall_within_one_second() {
+    let mut f = fixture(
+        "mem-rep",
+        Some(
+            r#"term.command("rep", "", function()
+  local s = string.rep("x", 2^30)
+  while true do s = s .. s end
+end)
+term.command("pcall_rep", "", function()
+  while true do
+    pcall(function()
+      local s = string.rep("x", 2^30)
+      while true do s = s .. s end
+    end)
+  end
+end)
+term.command("ok", "", function() term.run("probe.ping") end)"#,
+        ),
+    );
+    let t = Instant::now();
+    f.run("lua.rep").unwrap();
+    f.run("lua.pcall_rep").unwrap();
+    f.run("lua.ok").unwrap();
+    let e = f.effects(2);
+    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    assert!(
+        matches!(&e[0], Effect::Notify { body, .. } if body.contains("memory")),
+        "{e:?}"
+    );
+    assert_eq!(e[1], run("probe.ping"));
+}
+
+#[test]
+fn memory_limit_cuts_gigabyte_string_format_within_one_second() {
+    let mut f = fixture(
+        "mem-format",
+        Some(
+            r#"term.command("fmt", "", function()
+  local chunk = string.rep("x", 1024 * 1024)
+  local a = {}
+  for i = 1, 1024 do a[i] = chunk end
+  string.format(string.rep("%s", 1024), table.unpack(a))
+end)
+term.command("ok", "", function() term.run("probe.ping") end)"#,
+        ),
+    );
+    let t = Instant::now();
+    f.run("lua.fmt").unwrap();
+    f.run("lua.ok").unwrap();
+    let e = f.effects(2);
+    assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+    assert!(
+        matches!(&e[0], Effect::Notify { body, .. } if body.contains("memory")),
+        "{e:?}"
+    );
+    assert_eq!(e[1], run("probe.ping"));
+}
+
+#[test]
+fn coroutine_resume_and_wrap_loops_are_cut_and_next_command_runs() {
+    let mut f = fixture(
+        "coro-loop",
+        Some(
+            r#"term.command("resume", "", function()
+  while true do
+    coroutine.resume(coroutine.create(function() for i = 1, 1e9 do end end))
+  end
+end)
+term.command("wrap", "", function()
+  coroutine.wrap(function() while true do end end)()
+end)
+term.command("ok", "", function() term.run("probe.ping") end)"#,
+        ),
+    );
+    let t = Instant::now();
+    f.run("lua.resume").unwrap();
+    f.run("lua.wrap").unwrap();
+    f.run("lua.ok").unwrap();
+    let e = f.effects(2);
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    assert!(
+        matches!(&e[0], Effect::Notify { body, .. } if body.contains("50 ms")),
+        "{e:?}"
+    );
+    assert_eq!(e[1], run("probe.ping"));
+}
+
+#[test]
+#[ignore]
+fn bench_hook_overhead_1e8() {
+    let code = "for i = 1, 100000000 do end";
+    let plain = Lua::new();
+    let t0 = Instant::now();
+    plain.load(code).exec().unwrap();
+    let without = t0.elapsed();
+
+    let hooked = Lua::new();
+    let budget = Arc::new(Budget::new(Arc::new(AtomicBool::new(false))));
+    *budget.deadline.lock().unwrap() = Instant::now() + Duration::from_secs(60);
+    let b = budget.clone();
+    hooked
+        .set_global_hook(
+            HookTriggers::new().every_nth_instruction(1000),
+            move |_, _| {
+                b.check()?;
+                Ok(VmState::Continue)
+            },
+        )
+        .unwrap();
+    let t1 = Instant::now();
+    hooked.load(code).exec().unwrap();
+    let with = t1.elapsed();
+    let pct = (with.as_secs_f64() / without.as_secs_f64() - 1.0) * 100.0;
+    println!(
+        "1e8_without_hook_ms={:.2} 1e8_with_hook_ms={:.2} overhead_pct={:.2}%",
+        without.as_secs_f64() * 1000.0,
+        with.as_secs_f64() * 1000.0,
+        pct
+    );
+}
+
+#[test]
 fn without_init_lua_the_module_is_inert() {
     let mut f = fixture("none", None);
     assert!(f.module.worker.is_none());
