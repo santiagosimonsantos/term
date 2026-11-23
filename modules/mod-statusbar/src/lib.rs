@@ -416,34 +416,172 @@ fn fit_segments(
     let mut budget = inner_w;
     let mut first = true;
     let nt_all_fit = non_title_w + nt_gaps <= inner_w;
-    let mut fit_nt = |items: &[(ItemKind, String)]| -> FittedSegments {
-        let mut out = Vec::new();
-        for (kind, text) in items {
-            if *kind == ItemKind::Title {
-                continue;
-            }
-            let max_w = if nt_all_fit {
-                inner_w
-            } else {
-                let need_gap = if first { 0.0 } else { gap };
-                if budget <= need_gap {
-                    break;
+    let mut fit_nt =
+        |items: &[(ItemKind, String)], trailing: &[(ItemKind, String)]| -> FittedSegments {
+            let mut out = Vec::new();
+            let mut i = 0;
+            while i < items.len() {
+                let (kind, text) = &items[i];
+                if *kind == ItemKind::Title {
+                    i += 1;
+                    continue;
                 }
-                budget - need_gap
-            };
-            if let Some(fitted) = fit_item(*kind, text, max_w, metrics) {
-                if !nt_all_fit {
+                if matches!(kind, ItemKind::Usage(_)) {
+                    let mut j = i + 1;
+                    while j < items.len() && matches!(items[j].0, ItemKind::Usage(_)) {
+                        j += 1;
+                    }
                     let need_gap = if first { 0.0 } else { gap };
-                    budget = (budget - need_gap - fitted.2).max(0.0);
-                    first = false;
+                    let avail = (budget - need_gap).max(0.0);
+                    if avail < metrics.cell_width {
+                        break;
+                    }
+                    let block_budget = if nt_all_fit {
+                        avail
+                    } else {
+                        let later_w = other_items_width(&items[j..], gap, metrics)
+                            + other_items_width(trailing, gap, metrics);
+                        let reserve = if avail >= later_w + metrics.cell_width {
+                            later_w
+                        } else {
+                            0.0
+                        };
+                        avail - reserve
+                    };
+                    let fitted_block = fit_usage_block(&items[i..j], block_budget, gap, metrics);
+                    if !fitted_block.is_empty() {
+                        let block_w = fitted_block.iter().map(|(_, _, w)| *w).sum::<f32>()
+                            + gap * fitted_block.len().saturating_sub(1) as f32;
+                        budget = (budget - need_gap - block_w).max(0.0);
+                        first = false;
+                        out.extend(fitted_block);
+                    }
+                    i = j;
+                    continue;
                 }
-                out.push(fitted);
+                let max_w = if nt_all_fit {
+                    inner_w
+                } else {
+                    let need_gap = if first { 0.0 } else { gap };
+                    if budget <= need_gap {
+                        break;
+                    }
+                    budget - need_gap
+                };
+                if let Some(fitted) = fit_item(*kind, text, max_w, metrics) {
+                    if !nt_all_fit {
+                        let need_gap = if first { 0.0 } else { gap };
+                        budget = (budget - need_gap - fitted.2).max(0.0);
+                        first = false;
+                    }
+                    out.push(fitted);
+                }
+                i += 1;
             }
-        }
-        out
-    };
+            out
+        };
 
-    (fit_nt(left), fit_nt(right))
+    (fit_nt(left, right), fit_nt(right, &[]))
+}
+
+fn other_items_width(items: &[(ItemKind, String)], gap: f32, metrics: TextMetrics) -> f32 {
+    items
+        .iter()
+        .filter(|(kind, _)| *kind != ItemKind::Title && !matches!(kind, ItemKind::Usage(_)))
+        .map(|(_, text)| gap + metrics.text_width(text))
+        .sum()
+}
+
+fn usage_severity(level: UsageLevel) -> u8 {
+    match level {
+        UsageLevel::NoData => 0,
+        UsageLevel::Ok => 1,
+        UsageLevel::Warn => 2,
+        UsageLevel::Over => 3,
+    }
+}
+
+fn worst_usage_level(items: &[(ItemKind, String)]) -> UsageLevel {
+    items
+        .iter()
+        .filter_map(|(kind, _)| match kind {
+            ItemKind::Usage(level) => Some(*level),
+            _ => None,
+        })
+        .max_by_key(|level| usage_severity(*level))
+        .unwrap_or(UsageLevel::NoData)
+}
+
+fn fit_usage_block(
+    items: &[(ItemKind, String)],
+    max_w: f32,
+    gap: f32,
+    metrics: TextMetrics,
+) -> FittedSegments {
+    if items.is_empty() || max_w < metrics.cell_width {
+        return Vec::new();
+    }
+    let full_w: f32 = items
+        .iter()
+        .map(|(_, text)| metrics.text_width(text))
+        .sum::<f32>()
+        + gap * (items.len() - 1) as f32;
+    if full_w <= max_w {
+        return items
+            .iter()
+            .map(|(kind, text)| (*kind, text.clone(), metrics.text_width(text)))
+            .collect();
+    }
+    if items.len() == 1 {
+        return fit_item(items[0].0, &items[0].1, max_w, metrics)
+            .into_iter()
+            .collect();
+    }
+    for visible in (1..items.len()).rev() {
+        let hidden = items.len() - visible;
+        let suffix = format!("+{hidden}");
+        let suffix_w = metrics.text_width(&suffix);
+        let prefix_w: f32 = items[..visible]
+            .iter()
+            .map(|(_, text)| metrics.text_width(text))
+            .sum::<f32>()
+            + gap * visible as f32;
+        if prefix_w + suffix_w <= max_w {
+            let mut out: FittedSegments = items[..visible]
+                .iter()
+                .map(|(kind, text)| (*kind, text.clone(), metrics.text_width(text)))
+                .collect();
+            out.push((
+                ItemKind::Usage(worst_usage_level(&items[visible..])),
+                suffix,
+                suffix_w,
+            ));
+            return out;
+        }
+    }
+    let suffix = format!("+{}", items.len() - 1);
+    let suffix_w = metrics.text_width(&suffix);
+    let first_budget = max_w - gap - suffix_w;
+    if first_budget >= metrics.cell_width
+        && let Some(first_fitted) = fit_item(items[0].0, &items[0].1, first_budget, metrics)
+    {
+        return vec![
+            first_fitted,
+            (
+                ItemKind::Usage(worst_usage_level(&items[1..])),
+                suffix,
+                suffix_w,
+            ),
+        ];
+    }
+    fit_item(
+        ItemKind::Usage(worst_usage_level(items)),
+        &format!("+{}", items.len()),
+        max_w,
+        metrics,
+    )
+    .into_iter()
+    .collect()
 }
 
 fn segment_style(kind: ItemKind, size: f32, theme: &Theme) -> TextStyle {
@@ -875,5 +1013,63 @@ mod tests {
         assert_eq!(bar.on_event(&ev, &mut cx), Handled::Yes);
         assert!(!bar.damaged());
         assert!(cx.take_effects().is_empty());
+    }
+
+    #[test]
+    fn usage_segment_clips_as_a_block_without_dropping_silently() {
+        let theme = test_theme();
+        let mut bar = Statusbar::from_config(
+            &json!({"left": [], "right": ["usage", "tabs"], "cell_width": 8.0, "cell_height": 16.0}),
+            Waker::new(|| {}),
+        );
+        bar.tab_active = Some(1);
+        bar.tab_total = 3;
+
+        let mut cx = Ctx::new(Some(SlotId(8)), false, Waker::new(|| {}));
+        bar.on_event(
+            &Event::Bus(BusEvent {
+                name: "usage.changed".into(),
+                payload: json!({
+                    "alpha": { "h5": 10, "d7": 20, "level": "ok" },
+                    "beta": { "h5": 82, "d7": 40, "level": "warn" },
+                    "gamma": { "h5": 96, "d7": 70, "level": "over" }
+                }),
+            }),
+            &mut cx,
+        );
+
+        let mut scene = Scene::default();
+        bar.draw(Rect::new(0.0, 0.0, 280.0, 24.0), &mut scene, &theme);
+        let texts = text_prims(&scene);
+        let labels: Vec<&str> = texts.iter().map(|(_, t, _)| t.as_str()).collect();
+        assert_eq!(labels, ["alpha 10 % · 7d 20 %", "+2", "1/3"]);
+        assert_eq!(texts[1].2, theme.color("usage.over"));
+        for (x, text, _) in &texts {
+            let right = *x + text.chars().count() as f32 * 8.0;
+            assert!(right <= 280.0 - 8.0 + 0.01);
+        }
+
+        scene.clear();
+        bar.draw(Rect::new(0.0, 0.0, 48.0, 24.0), &mut scene, &theme);
+        let tiny = text_prims(&scene);
+        assert_eq!(tiny.len(), 1);
+        assert_eq!(tiny[0].1, "+3");
+    }
+
+    #[test]
+    fn real_base_theme_resolves_all_statusbar_and_usage_tokens() {
+        let mut reg = Registry::default();
+        StatusbarModule.register(&mut reg.for_module(0, "statusbar"));
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (values, errors) = term_config::load_theme(&root, "base");
+        assert!(errors.is_empty(), "errors: {errors:?}");
+        let theme = Theme::new(values, &reg.tokens);
+        assert!(theme.missing(&reg.tokens).is_empty());
+        assert_ne!(theme.color("usage.ok"), Color::TRANSPARENT);
+        assert_ne!(theme.color("usage.warn"), Color::TRANSPARENT);
+        assert_ne!(theme.color("usage.over"), Color::TRANSPARENT);
+        assert_ne!(theme.color("usage.ok"), theme.color("usage.warn"));
+        assert_ne!(theme.color("usage.warn"), theme.color("usage.over"));
     }
 }
