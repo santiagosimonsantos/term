@@ -326,6 +326,17 @@ fn path_field(config: &Value, key: &str) -> Option<PathBuf> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(expand_home)
+        .map(|path| canonical_or_self(&path))
+}
+
+fn canonical_or_self(path: &Path) -> PathBuf {
+    fs::canonicalize(path)
+        .ok()
+        .or_else(|| {
+            let parent = fs::canonicalize(path.parent()?).ok()?;
+            Some(parent.join(path.file_name()?))
+        })
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 fn expand_home(raw: &str) -> PathBuf {
