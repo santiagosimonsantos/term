@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -133,7 +133,20 @@ impl Module for ShellModule {
         if kind != "shell" {
             return None;
         }
+        if config
+            .get("cwd")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|cwd| !PathBuf::from(cwd).is_dir())
+        {
+            return None;
+        }
         let slot = cx.slot.map(|slot| slot.0)?;
+        if let Some(title) = config.get("title").and_then(serde_json::Value::as_str) {
+            cx.publish(
+                "pane.title",
+                serde_json::json!({ "slot": slot, "title": title }),
+            );
+        }
         Some(Box::new(make_shell(
             config,
             slot,
@@ -372,6 +385,8 @@ impl Shell {
         let Some(mut options) = self.spawn.take() else {
             return Ok(());
         };
+        options.env.remove(OsStr::new("TERM_PANE"));
+        options.env.remove(OsStr::new("TERM_SOCKET"));
         options.env.insert(
             OsString::from("TERM_PANE"),
             OsString::from(self.slot.to_string()),
@@ -778,6 +793,18 @@ fn spawn_options(config: &serde_json::Value) -> SpawnOptions {
             .map(OsString::from)
             .collect();
     }
+    if let Some(cwd) = config.get("cwd").and_then(serde_json::Value::as_str) {
+        options.cwd = Some(PathBuf::from(cwd));
+    }
+    if let Some(env) = config.get("env").and_then(serde_json::Value::as_object) {
+        for (key, value) in env {
+            if let Some(value) = value.as_str() {
+                options
+                    .env
+                    .insert(OsString::from(key), OsString::from(value));
+            }
+        }
+    }
     options
 }
 
@@ -1140,11 +1167,9 @@ mod tests {
     fn shell_exports_its_slot_to_the_child_process() {
         let theme = Theme::default();
         let mut module = ShellModule::default();
-        let mut shell = component(
-            &mut module,
-            41,
-            &options("printf %s \"$TERM_PANE\"; sleep 1"),
-        );
+        let mut config = options("printf %s \"$TERM_PANE\"; sleep 1");
+        config["env"] = serde_json::json!({"TERM_PANE": "999", "TERM_SOCKET": "injected"});
+        let mut shell = component(&mut module, 41, &config);
         wait_component_text(shell.as_mut(), &theme, "41");
     }
 
@@ -1154,7 +1179,9 @@ mod tests {
             return;
         };
         let theme = Theme::default();
-        let mut shell = shell("printf %s \"$TERM_SOCKET\"; sleep 1");
+        let mut config = options("printf %s \"$TERM_SOCKET\"; sleep 1");
+        config["env"] = serde_json::json!({"TERM_SOCKET": "injected"});
+        let mut shell = shell_with(&config, 42, ShellTargets::default());
         wait_scene(&mut shell, &theme, expected.to_str().unwrap());
     }
 
@@ -1166,6 +1193,32 @@ mod tests {
             .args(["--exact", "tests::term_socket_env_child"])
             .env("TERM_SOCKET", &expected)
             .env("TERM_SOCKET_TEST_EXPECTED", &expected)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn term_socket_env_not_injected_child() {
+        if std::env::var_os("TERM_SOCKET_TEST_ABSENT").is_none() {
+            return;
+        }
+        let theme = Theme::default();
+        let config = serde_json::json!({
+            "program": "sh",
+            "args": ["-c", "printf '%s|%s' \"$TERM_PANE\" \"${TERM_SOCKET-unset}\"; sleep 0.1"],
+            "env": {"TERM_PANE": "999", "TERM_SOCKET": "injected"}
+        });
+        let mut shell = shell_with(&config, 43, ShellTargets::default());
+        wait_scene(&mut shell, &theme, "43|unset");
+    }
+
+    #[test]
+    fn shell_does_not_export_term_socket_from_instance_config() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::term_socket_env_not_injected_child"])
+            .env_remove("TERM_SOCKET")
+            .env("TERM_SOCKET_TEST_ABSENT", "1")
             .status()
             .unwrap();
         assert!(status.success());
@@ -1609,11 +1662,21 @@ mod tests {
     #[test]
     fn shell_publishes_osc_title_and_pty_exit() {
         let theme = Theme::default();
-        let mut shell = shell("printf '\\033]2;pane title\\007'; sleep 0.1");
-        let _ = scene(&mut shell, &theme);
+        let mut config = options("printf '\\033]2;pane title\\007'; sleep 0.1");
+        config["title"] = serde_json::json!("initial title");
+        let mut module = ShellModule::default();
+        let mut create_cx = Ctx::new(Some(SlotId(42)), false, Waker::new(|| {}));
+        let mut shell = module.create("shell", &config, &mut create_cx).unwrap();
+        let initial_effects = create_cx.take_effects();
+        let [Effect::Publish(initial)] = initial_effects.as_slice() else {
+            panic!("expected the initial title event");
+        };
+        assert_eq!(initial.payload["title"], "initial title");
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut events = Vec::new();
         while Instant::now() < deadline {
+            let mut scene = Scene::default();
+            shell.draw(area(), &mut scene, &theme);
             let mut cx = Ctx::new(Some(SlotId(42)), true, Waker::new(|| {}));
             shell.on_event(
                 &Event::Bus(BusEvent {
@@ -1648,6 +1711,14 @@ mod tests {
                 && event.payload["slot"] == 42
                 && event.payload["title"] == "pane title"
         }));
+        assert_eq!(
+            events
+                .iter()
+                .rfind(|event| event.name == "pane.title")
+                .unwrap()
+                .payload["title"],
+            "pane title"
+        );
         assert!(
             events
                 .iter()

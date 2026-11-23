@@ -560,6 +560,102 @@ fn default_tab_shortcut_works_and_layout_events_describe_changes() {
     assert!(!app.should_exit());
 }
 
+#[cfg(feature = "mod-shell")]
+#[test]
+fn tab_new_merges_instance_config_without_changing_module_defaults() {
+    use std::time::{Duration, Instant};
+
+    let dir = std::env::temp_dir().join(format!("term-app-tab-env-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let output = dir.join("child.txt");
+    let script = format!(
+        "printf '%s|%s' \"$PWD\" \"${{X-unset}}\" > '{}'; sleep 0.1",
+        output.display()
+    );
+    let global_shell = serde_json::json!({
+        "program": "sh",
+        "args": ["-c", script],
+        "env": {"GLOBAL": "unchanged", "X": "unset"}
+    });
+    let shared = Shared::default();
+    let mut loaded = Loaded::default();
+    loaded.config.layout.center = "tabs(probe)".into();
+    loaded.config.window.padding = 0.0;
+    loaded
+        .config
+        .modules
+        .insert("shell".into(), global_shell.clone());
+    let (values, _) = term_config::load_theme(std::path::Path::new("/nonexistent"), "nocturno");
+    loaded.theme_values = values;
+    let mut app = App::new(
+        vec![
+            Box::new(ProbeModule {
+                shared: shared.clone(),
+                subscribe_layout: true,
+                tabs_component: false,
+            }),
+            Box::new(mod_shell::ShellModule::default()),
+        ],
+        loaded,
+        PathBuf::from("/nonexistent"),
+        Waker::new(|| {}),
+    );
+    app.start();
+
+    for invalid_json in ["{", "[]", "42"] {
+        let invalid = Command::new("tab.new", vec!["shell".into(), invalid_json.to_owned()]);
+        assert!(app.run(invalid).is_err());
+        assert_eq!(app.tab_count(), 1);
+    }
+    let missing = dir.join("missing");
+    let invalid_cwd = serde_json::json!({"cwd": missing}).to_string();
+    assert!(
+        app.run(Command::new("tab.new", vec!["shell".into(), invalid_cwd]))
+            .is_err()
+    );
+    assert_eq!(app.tab_count(), 1);
+
+    let override_json = serde_json::json!({
+        "cwd": dir,
+        "env": {"X": "1"},
+        "title": "Agent shell"
+    })
+    .to_string();
+    app.run(Command::new("tab.new", vec!["shell".into(), override_json]))
+        .unwrap();
+    assert_eq!(app.config().module("shell"), &global_shell);
+    let event = shared.borrow().layout_events.last().unwrap().clone();
+    assert_eq!(event.payload["tabs"][1]["title"], "Agent shell");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !output.exists() && Instant::now() < deadline {
+        app.frame(SIZE);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let result = fs::read_to_string(&output).expect("PTY child did not write its cwd and env");
+    assert_eq!(result, format!("{}|1", dir.display()));
+    assert_eq!(app.config().module("shell"), &global_shell);
+
+    fs::remove_file(&output).unwrap();
+    app.run(Command::new("tab.new", vec!["shell".into()]))
+        .unwrap();
+    assert_eq!(app.tab_count(), 3);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !output.exists() && Instant::now() < deadline {
+        app.frame(SIZE);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let result = fs::read_to_string(&output).expect("default shell did not start");
+    assert_eq!(
+        result,
+        format!("{}|unset", std::env::current_dir().unwrap().display())
+    );
+    assert_eq!(app.config().module("shell"), &global_shell);
+    drop(app);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 fn background(scene: &Scene) -> Color {
     match &scene.prims[0] {
         Prim::Rect { fill, .. } => *fill,

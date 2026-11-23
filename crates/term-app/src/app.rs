@@ -27,7 +27,7 @@ const APP_COMMANDS: [(&str, &str); 14] = [
         "window.opacity",
         "background opacity: window.opacity <0..1>",
     ),
-    ("tab.new", "new tab: tab.new [component]"),
+    ("tab.new", "new tab: tab.new [component] [json]"),
     ("tab.close", "close active tab: tab.close"),
     ("tab.next", "select next tab: tab.next"),
     ("tab.prev", "select previous tab: tab.prev"),
@@ -305,6 +305,14 @@ impl App {
     }
 
     fn create(&mut self, kind: &str) -> Option<SlotId> {
+        self.create_with_config(kind, None)
+    }
+
+    fn create_with_config(
+        &mut self,
+        kind: &str,
+        overrides: Option<&serde_json::Map<String, Value>>,
+    ) -> Option<SlotId> {
         let Some(module) = self
             .registry
             .component_owner(kind)
@@ -320,6 +328,9 @@ impl App {
             .config
             .module(self.modules[module].name())
             .clone();
+        if let Some(overrides) = overrides {
+            as_object(&mut config)?.extend(overrides.clone());
+        }
         if let (Some(cell), Some(obj)) = (self.cell, as_object(&mut config)) {
             obj.insert("cell_width".into(), cell.w.into());
             obj.insert("cell_height".into(), cell.h.into());
@@ -437,14 +448,26 @@ impl App {
     fn tab_command(&mut self, cmd: &Command) -> Result<(), String> {
         match cmd.name.as_str() {
             "tab.new" => {
-                if cmd.args.len() > 1 {
-                    return Err("usage: tab.new [component]".into());
+                if cmd.args.len() > 2 {
+                    return Err("usage: tab.new [component] [json]".into());
                 }
+                let overrides = cmd
+                    .args
+                    .get(1)
+                    .map(|json| {
+                        let value: Value = serde_json::from_str(json)
+                            .map_err(|error| format!("invalid tab.new JSON: {error}"))?;
+                        value
+                            .as_object()
+                            .cloned()
+                            .ok_or_else(|| "tab.new JSON must be an object".to_owned())
+                    })
+                    .transpose()?;
                 let kind = cmd.args.first().cloned().unwrap_or_else(|| {
                     center_component(&self.loaded.config.layout.center).to_owned()
                 });
                 let slot = self
-                    .create(&kind)
+                    .create_with_config(&kind, overrides.as_ref())
                     .ok_or_else(|| format!("cannot create tab component {kind:?}"))?;
                 let Node::Stack {
                     active, children, ..

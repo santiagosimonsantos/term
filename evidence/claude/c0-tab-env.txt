@@ -1,0 +1,5 @@
+termctl run tab.new shell {cwd: <tmp>/proj, env: {AGENTE: claude-main}, title: agente-prueba, program: /bin/sh, args: [-c, pwd; echo $AGENTE]}
+→ pwd: <tmp>/proj
+→ AGENTE: claude-main
+→ pestaña «agente-prueba» (c0-tab-env.png)
+termctl run tab.new shell {roto → termctl: invalid tab.new JSON: key must be a string at line 1 column 2
