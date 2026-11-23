@@ -14,7 +14,9 @@ use term_core::{BusEvent, Command, Ctx, Effect, Module, ModuleRegistry, SlotId};
 
 const COLLISION_SCAN_INTERVAL: Duration = Duration::from_secs(3);
 const GIT_TIMEOUT: Duration = Duration::from_secs(2);
+const GIT_WORKTREE_TIMEOUT: Duration = Duration::from_secs(5);
 const GIT_OUTPUT_LIMIT: usize = 1024 * 1024;
+const DEFAULT_PROGRAM: &str = "claude";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pane {
@@ -58,13 +60,70 @@ struct Collision {
     slots: Vec<u64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AgentsConfig {
+    accounts: BTreeMap<String, PathBuf>,
+    program: String,
+}
+
+impl Default for AgentsConfig {
+    fn default() -> Self {
+        Self {
+            accounts: BTreeMap::new(),
+            program: DEFAULT_PROGRAM.to_owned(),
+        }
+    }
+}
+
+impl AgentsConfig {
+    fn from_value(config: &Value) -> Self {
+        let mut accounts = BTreeMap::new();
+        if let Some(map) = config.get("accounts").and_then(Value::as_object) {
+            for (name, val) in map {
+                if name.is_empty() {
+                    continue;
+                }
+                if let Some(raw) = val.as_str().filter(|s| !s.is_empty()) {
+                    accounts.insert(name.clone(), expand_home(raw));
+                }
+            }
+        }
+        let program = config
+            .get("program")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_PROGRAM)
+            .to_owned();
+        Self { accounts, program }
+    }
+
+    fn account_dir(&self, name: &str) -> Result<&PathBuf, String> {
+        self.accounts.get(name).ok_or_else(|| {
+            if self.accounts.is_empty() {
+                format!("unknown account {name:?}; no accounts configured")
+            } else {
+                let valid = self
+                    .accounts
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("unknown account {name:?}; valid accounts: {valid}")
+            }
+        })
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     panes: BTreeMap<u64, Pane>,
     locations: HashMap<u64, PaneLocation>,
+    focused_slot: Option<u64>,
     collisions: Vec<Collision>,
     pending: Option<Value>,
     pending_notifications: Vec<Collision>,
+    pending_commands: Vec<Command>,
+    pending_errors: Vec<(String, String)>,
 }
 
 struct Monitor {
@@ -86,7 +145,19 @@ impl Drop for Monitor {
 #[derive(Default)]
 pub struct AgentsModule {
     shared: Arc<Mutex<Shared>>,
+    config: AgentsConfig,
+    waker: Option<term_core::Waker>,
     monitor: Option<Monitor>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl Drop for AgentsModule {
+    fn drop(&mut self) {
+        self.monitor.take();
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
 }
 
 impl Module for AgentsModule {
@@ -97,6 +168,9 @@ impl Module for AgentsModule {
     fn register(&mut self, reg: &mut ModuleRegistry<'_>) {
         reg.command("agents.next-waiting", "Focus the next waiting agent");
         reg.command("agents.reply", "Send a reply to an agent pane");
+        reg.command("agents.launch", "Launch an agent in a branch worktree");
+        reg.command("agents.resume", "Resume an agent session for an account");
+        reg.token("agents.account", Some("ui.muted"));
         reg.subscribe("layout.changed");
         reg.subscribe("app.sync");
     }
@@ -110,7 +184,9 @@ impl Module for AgentsModule {
         None
     }
 
-    fn start(&mut self, _config: &Value, cx: &mut Ctx) {
+    fn start(&mut self, config: &Value, cx: &mut Ctx) {
+        self.config = AgentsConfig::from_value(config);
+        self.waker = Some(cx.waker());
         self.monitor.take();
         if let Some(dir) = panes_dir() {
             self.monitor = start_monitor(dir, self.shared.clone(), cx.waker());
@@ -123,6 +199,8 @@ impl Module for AgentsModule {
         match cmd.name.as_str() {
             "agents.next-waiting" => self.next_waiting(cx),
             "agents.reply" => self.reply(&cmd.args, cx),
+            "agents.launch" => self.launch(&cmd.args, cx),
+            "agents.resume" => self.resume(&cmd.args, cx),
             _ => Err(format!("unknown agents command: {}", cmd.name)),
         }
     }
@@ -131,7 +209,7 @@ impl Module for AgentsModule {
         match ev.name.as_str() {
             "layout.changed" => self.layout_changed(&ev.payload, cx),
             "app.sync" => {
-                let (payload, notifications) = {
+                let (payload, notifications, commands, errors) = {
                     let mut shared = self
                         .shared
                         .lock()
@@ -139,10 +217,22 @@ impl Module for AgentsModule {
                     (
                         shared.pending.take(),
                         std::mem::take(&mut shared.pending_notifications),
+                        std::mem::take(&mut shared.pending_commands),
+                        std::mem::take(&mut shared.pending_errors),
                     )
                 };
                 if let Some(payload) = payload {
                     cx.publish("agents.state", payload);
+                }
+                for cmd in commands {
+                    cx.run(cmd);
+                }
+                for (title, body) in errors {
+                    cx.effect(Effect::Notify {
+                        title,
+                        body,
+                        slot: None,
+                    });
                 }
                 for collision in notifications {
                     cx.effect(Effect::Notify {
@@ -168,13 +258,14 @@ impl Module for AgentsModule {
 
 impl AgentsModule {
     fn layout_changed(&mut self, payload: &Value, cx: &mut Ctx) {
-        let locations = parse_layout(payload);
+        let (locations, focused_slot) = parse_layout(payload);
         let changed = {
             let mut shared = self
                 .shared
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             shared.locations = locations;
+            shared.focused_slot = focused_slot;
             let allowed: BTreeSet<_> = shared.locations.keys().copied().collect();
             let previous = shared.panes.clone();
             let previous_collisions = shared.collisions.clone();
@@ -258,6 +349,241 @@ impl AgentsModule {
         }
         Ok(())
     }
+
+    fn launch(&mut self, args: &[String], cx: &mut Ctx) -> Result<(), String> {
+        if args.len() != 3 {
+            return Err("usage: agents.launch <account> <repo> <branch>".into());
+        }
+        let account = &args[0];
+        let account_dir = self.config.account_dir(account)?.clone();
+        let repo = resolve_repo_path(&args[1])?;
+        if !repo.is_dir() || common_dir_from_metadata(&repo).is_none() {
+            return Err(format!("not a git repository: {}", repo.display()));
+        }
+        let branch = args[2].clone();
+        validate_branch_name(&branch)?;
+        let wt_path = worktree_target(&repo, &branch)?;
+        if wt_path.exists() && !wt_path.is_dir() {
+            return Err(format!(
+                "worktree target is not a directory: {}",
+                wt_path.display()
+            ));
+        }
+
+        self.workers.retain(|worker| !worker.is_finished());
+        let shared = self.shared.clone();
+        let waker = self.waker.clone().unwrap_or_else(|| cx.waker());
+        let account = account.clone();
+        let program = self.config.program.clone();
+        let worker = thread::Builder::new()
+            .name("agents-launch".into())
+            .spawn(move || {
+                match ensure_launch_worktree(&repo, &wt_path, &branch) {
+                    Ok(()) => {
+                        let cmd = tab_new_shell_command(
+                            &wt_path,
+                            &account_dir,
+                            &program,
+                            None,
+                            &format!("{account} · {branch}"),
+                        );
+                        shared
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .pending_commands
+                            .push(cmd);
+                    }
+                    Err(err) => {
+                        eprintln!("mod-agents: {err}");
+                        shared
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .pending_errors
+                            .push(("Error al lanzar agente".into(), err));
+                    }
+                }
+                waker.wake();
+            })
+            .map_err(|err| format!("cannot spawn launch worker: {err}"))?;
+        self.workers.push(worker);
+        Ok(())
+    }
+
+    fn resume(&self, args: &[String], cx: &mut Ctx) -> Result<(), String> {
+        if args.is_empty() || args.len() > 2 {
+            return Err("usage: agents.resume <account> [repo]".into());
+        }
+        let account = &args[0];
+        let account_dir = self.config.account_dir(account)?;
+        let cwd = match args.get(1) {
+            Some(repo) => {
+                let path = resolve_repo_path(repo)?;
+                if !path.is_dir() {
+                    return Err(format!("directory does not exist: {}", path.display()));
+                }
+                path
+            }
+            None => self
+                .focused_cwd()
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))),
+        };
+        cx.run(tab_new_shell_command(
+            &cwd,
+            account_dir,
+            &self.config.program,
+            Some(&["--resume"]),
+            &format!("{account} · resume"),
+        ));
+        Ok(())
+    }
+
+    fn focused_cwd(&self) -> Option<PathBuf> {
+        let shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let slot = shared.focused_slot?;
+        let cwd = shared.panes.get(&slot)?.cwd.as_deref()?;
+        let path = PathBuf::from(cwd);
+        path.is_dir().then_some(path)
+    }
+}
+
+fn expand_home(raw: &str) -> PathBuf {
+    if (raw == "~" || raw.starts_with("~/"))
+        && let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+    {
+        let mut path = PathBuf::from(home);
+        if let Some(rest) = raw.strip_prefix("~/") {
+            path.push(rest);
+        }
+        return path;
+    }
+    PathBuf::from(raw)
+}
+
+fn resolve_repo_path(raw: &str) -> Result<PathBuf, String> {
+    if raw.is_empty() {
+        return Err("repository path cannot be empty".into());
+    }
+    let path = expand_home(raw);
+    std::path::absolute(&path).map_err(|err| format!("invalid path {}: {err}", path.display()))
+}
+
+fn validate_branch_name(branch: &str) -> Result<(), String> {
+    let valid = !branch.is_empty()
+        && branch != "@"
+        && !branch.starts_with(['-', '/', '.'])
+        && !branch.ends_with(['/', '.'])
+        && !branch.contains("//")
+        && !branch.contains("..")
+        && !branch.contains("@{")
+        && !branch.chars().any(|ch| {
+            ch.is_control()
+                || ch.is_whitespace()
+                || matches!(ch, '\\' | '~' | '^' | ':' | '?' | '*' | '[')
+        })
+        && branch.split('/').all(|part| {
+            !part.is_empty()
+                && !matches!(part, "." | "..")
+                && !part.starts_with('.')
+                && !part.ends_with('.')
+                && !part.ends_with(".lock")
+        });
+    if valid {
+        Ok(())
+    } else {
+        Err(format!("invalid branch name: {branch:?}"))
+    }
+}
+
+fn worktree_target(repo: &Path, branch: &str) -> Result<PathBuf, String> {
+    let base = if repo.file_name().is_some() {
+        repo.to_path_buf()
+    } else {
+        fs::canonicalize(repo).map_err(|e| format!("invalid repository {}: {e}", repo.display()))?
+    };
+    let parent = base
+        .parent()
+        .ok_or_else(|| format!("cannot place worktree next to {}", base.display()))?;
+    let name = base
+        .file_name()
+        .ok_or_else(|| format!("invalid repository path {}", base.display()))?;
+    Ok(parent
+        .join(format!("{}-wt", name.to_string_lossy()))
+        .join(branch))
+}
+
+fn ensure_launch_worktree(repo: &Path, wt_path: &Path, branch: &str) -> Result<(), String> {
+    if wt_path.is_dir() {
+        return Ok(());
+    }
+    if wt_path.exists() {
+        return Err(format!(
+            "worktree target is not a directory: {}",
+            wt_path.display()
+        ));
+    }
+    let wt_parent = wt_path
+        .parent()
+        .ok_or_else(|| format!("invalid worktree path {}", wt_path.display()))?;
+    fs::create_dir_all(wt_parent)
+        .map_err(|err| format!("cannot create {}: {err}", wt_parent.display()))?;
+    let ref_name = format!("refs/heads/{branch}");
+    let branch_exists = run_git_command(
+        repo,
+        &["show-ref", "--verify", "--quiet", &ref_name],
+        GIT_TIMEOUT,
+    )
+    .ok_or_else(|| format!("git show-ref failed for {branch}"))?
+    .0;
+    let wt_str = wt_path
+        .to_str()
+        .ok_or_else(|| format!("non-UTF-8 worktree path {}", wt_path.display()))?;
+    let added = if branch_exists {
+        run_git_command(
+            repo,
+            &["worktree", "add", wt_str, branch],
+            GIT_WORKTREE_TIMEOUT,
+        )
+    } else {
+        run_git_command(
+            repo,
+            &["worktree", "add", wt_str, "-b", branch],
+            GIT_WORKTREE_TIMEOUT,
+        )
+    };
+    if added.is_some_and(|(ok, _)| ok) {
+        Ok(())
+    } else {
+        Err(format!("git worktree add failed for {wt_str}"))
+    }
+}
+
+fn tab_new_shell_command(
+    cwd: &Path,
+    account_dir: &Path,
+    program: &str,
+    args: Option<&[&str]>,
+    title: &str,
+) -> Command {
+    let mut payload = Map::new();
+    payload.insert("cwd".into(), json!(cwd.to_string_lossy().into_owned()));
+    payload.insert(
+        "env".into(),
+        json!({
+            "CLAUDE_CONFIG_DIR": account_dir.to_string_lossy().into_owned(),
+        }),
+    );
+    payload.insert("program".into(), json!(program));
+    if let Some(args) = args {
+        payload.insert("args".into(), json!(args));
+    }
+    payload.insert("title".into(), json!(title));
+    Command::new(
+        "tab.new",
+        vec!["shell".into(), Value::Object(payload).to_string()],
+    )
 }
 
 enum ReplyTarget {
@@ -688,7 +1014,7 @@ fn parse_status_paths(output: &[u8]) -> Option<BTreeSet<Vec<u8>>> {
     Some(paths)
 }
 
-fn run_git(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
+fn run_git_command(cwd: &Path, args: &[&str], timeout: Duration) -> Option<(bool, Vec<u8>)> {
     let mut command = ProcessCommand::new("git");
     command
         .arg("-C")
@@ -713,14 +1039,19 @@ fn run_git(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
     ] {
         command.env_remove(key);
     }
-    run_with_timeout(command, GIT_TIMEOUT, GIT_OUTPUT_LIMIT)
+    run_with_timeout(command, timeout, GIT_OUTPUT_LIMIT)
+}
+
+fn run_git(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let (ok, stdout) = run_git_command(cwd, args, GIT_TIMEOUT)?;
+    ok.then_some(stdout)
 }
 
 fn run_with_timeout(
     mut command: ProcessCommand,
     timeout: Duration,
     output_limit: usize,
-) -> Option<Vec<u8>> {
+) -> Option<(bool, Vec<u8>)> {
     let mut child = command.spawn().ok()?;
     let stdout = child.stdout.take()?;
     let reader = thread::spawn(move || {
@@ -734,8 +1065,8 @@ fn run_with_timeout(
         match child.try_wait() {
             Ok(Some(status)) => {
                 let output = reader.join().ok()??;
-                if status.success() && output.len() <= output_limit {
-                    return Some(output);
+                if output.len() <= output_limit {
+                    return Some((status.success(), output));
                 }
                 return None;
             }
@@ -889,11 +1220,12 @@ fn read_head_ref(git_dir: &Path, common_dir: &Path) -> Option<PathBuf> {
         .map(|reference| common_dir.join(reference))
 }
 
-fn parse_layout(payload: &Value) -> HashMap<u64, PaneLocation> {
+fn parse_layout(payload: &Value) -> (HashMap<u64, PaneLocation>, Option<u64>) {
     let Some(tabs) = payload.get("tabs").and_then(Value::as_array) else {
-        return HashMap::new();
+        return (HashMap::new(), None);
     };
     let mut locations = HashMap::new();
+    let mut focused = None;
     for tab in tabs {
         let Some(panes) = tab.get("panes").and_then(Value::as_array) else {
             continue;
@@ -905,6 +1237,9 @@ fn parse_layout(payload: &Value) -> HashMap<u64, PaneLocation> {
             ) else {
                 continue;
             };
+            if pane.get("focused").and_then(Value::as_bool) == Some(true) {
+                focused = Some(slot);
+            }
             locations.insert(
                 slot,
                 PaneLocation {
@@ -913,7 +1248,7 @@ fn parse_layout(payload: &Value) -> HashMap<u64, PaneLocation> {
             );
         }
     }
-    locations
+    (locations, focused)
 }
 
 fn ordered_waiting(panes: &BTreeMap<u64, Pane>) -> Vec<u64> {
@@ -1120,7 +1455,7 @@ mod tests {
         let dir = tmp();
         write_pane(&dir, 1, "working", 1_700_000_000);
         let shared = Arc::new(Mutex::new(Shared {
-            locations: parse_layout(&layout()),
+            locations: parse_layout(&layout()).0,
             ..Shared::default()
         }));
         let wakes = Arc::new(AtomicUsize::new(0));
@@ -1339,7 +1674,7 @@ mod tests {
         let module = AgentsModule::default();
         {
             let mut shared = module.shared.lock().unwrap();
-            shared.locations = parse_layout(&layout());
+            shared.locations = parse_layout(&layout()).0;
             for (slot, since) in [(2, 100), (3, 20)] {
                 shared.panes.insert(
                     slot,
@@ -1365,7 +1700,7 @@ mod tests {
         let module = AgentsModule::default();
         {
             let mut shared = module.shared.lock().unwrap();
-            shared.locations = parse_layout(&layout());
+            shared.locations = parse_layout(&layout()).0;
             for (slot, state) in [(1, "waiting"), (2, "working"), (3, "waiting")] {
                 shared.panes.insert(
                     slot,
@@ -1464,10 +1799,8 @@ mod tests {
         let waker = Waker::new(move || {
             wake_count.fetch_add(1, Ordering::SeqCst);
         });
-        let mut module = AgentsModule {
-            shared: shared.clone(),
-            monitor: None,
-        };
+        let mut module = AgentsModule::default();
+        module.shared = shared.clone();
 
         update_collisions(&shared, &waker);
         assert_eq!(wakes.load(Ordering::SeqCst), 1);
@@ -1562,5 +1895,393 @@ mod tests {
         let mut command = ProcessCommand::new("sh");
         command.args(["-c", "exec sleep 5"]).stdout(Stdio::piped());
         assert!(run_with_timeout(command, Duration::from_millis(50), 32).is_none());
+    }
+
+    #[test]
+    fn launch_creates_and_reuses_worktree_and_emits_tab_new_via_app_sync() {
+        let (repo, _) = git_repo();
+        let root = tmp();
+        let acct_work = root.join("acct-work");
+        let acct_personal = root.join("acct-personal");
+        let fake_claude = root.join("fake-claude.sh");
+        fs::create_dir_all(&acct_work).unwrap();
+        fs::create_dir_all(&acct_personal).unwrap();
+        fs::write(&fake_claude, "#!/bin/sh\necho ok\n").unwrap();
+
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let waker = Waker::new(move || {
+            let _ = wake_tx.send(());
+        });
+        let mut module = AgentsModule::default();
+        module.start(
+            &json!({
+                "accounts": {
+                    "work": acct_work,
+                    "personal": acct_personal,
+                },
+                "program": fake_claude,
+            }),
+            &mut Ctx::new(None, false, waker),
+        );
+
+        let mut cmd_cx = Ctx::new(None, false, Waker::new(|| {}));
+        module
+            .command(
+                &Command::new(
+                    "agents.launch",
+                    vec![
+                        "work".into(),
+                        repo.to_string_lossy().into_owned(),
+                        "feat/new".into(),
+                    ],
+                ),
+                &mut cmd_cx,
+            )
+            .unwrap();
+        assert!(cmd_cx.take_effects().is_empty());
+        wake_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let mut sync = Ctx::new(None, false, Waker::new(|| {}));
+        module.on_bus(
+            &BusEvent {
+                name: "app.sync".into(),
+                payload: Value::Null,
+            },
+            &mut sync,
+        );
+        let effects = sync.take_effects();
+        let [Effect::Run(cmd)] = effects.as_slice() else {
+            panic!("expected one tab.new command");
+        };
+        assert_eq!(cmd.name, "tab.new");
+        assert_eq!(cmd.args.len(), 2);
+        assert_eq!(cmd.args[0], "shell");
+        let payload: Value = serde_json::from_str(&cmd.args[1]).unwrap();
+        let expected_wt = worktree_target(&repo, "feat/new").unwrap();
+        assert!(expected_wt.is_dir());
+        assert_eq!(payload["cwd"], expected_wt.to_string_lossy().as_ref());
+        assert_eq!(
+            payload["env"]["CLAUDE_CONFIG_DIR"],
+            acct_work.to_string_lossy().as_ref()
+        );
+        assert_eq!(payload["program"], fake_claude.to_string_lossy().as_ref());
+        assert_eq!(payload["title"], "work · feat/new");
+        assert!(payload.get("args").is_none());
+
+        let wt_branch =
+            String::from_utf8(git(&expected_wt, &["branch", "--show-current"])).unwrap();
+        assert_eq!(wt_branch.trim(), "feat/new");
+
+        module
+            .command(
+                &Command::new(
+                    "agents.launch",
+                    vec![
+                        "personal".into(),
+                        repo.to_string_lossy().into_owned(),
+                        "feat/new".into(),
+                    ],
+                ),
+                &mut cmd_cx,
+            )
+            .unwrap();
+        wake_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut sync = Ctx::new(None, false, Waker::new(|| {}));
+        module.on_bus(
+            &BusEvent {
+                name: "app.sync".into(),
+                payload: Value::Null,
+            },
+            &mut sync,
+        );
+        let effects = sync.take_effects();
+        let [Effect::Run(cmd)] = effects.as_slice() else {
+            panic!("expected reused worktree tab.new command");
+        };
+        let payload: Value = serde_json::from_str(&cmd.args[1]).unwrap();
+        assert_eq!(payload["cwd"], expected_wt.to_string_lossy().as_ref());
+        assert_eq!(
+            payload["env"]["CLAUDE_CONFIG_DIR"],
+            acct_personal.to_string_lossy().as_ref()
+        );
+        assert_eq!(payload["title"], "personal · feat/new");
+
+        git(&repo, &["branch", "feat/existing"]);
+        module
+            .command(
+                &Command::new(
+                    "agents.launch",
+                    vec![
+                        "work".into(),
+                        repo.to_string_lossy().into_owned(),
+                        "feat/existing".into(),
+                    ],
+                ),
+                &mut cmd_cx,
+            )
+            .unwrap();
+        wake_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let mut sync = Ctx::new(None, false, Waker::new(|| {}));
+        module.on_bus(
+            &BusEvent {
+                name: "app.sync".into(),
+                payload: Value::Null,
+            },
+            &mut sync,
+        );
+        let effects = sync.take_effects();
+        let [Effect::Run(cmd)] = effects.as_slice() else {
+            panic!("expected existing-branch worktree tab.new command");
+        };
+        let payload: Value = serde_json::from_str(&cmd.args[1]).unwrap();
+        let existing_wt = worktree_target(&repo, "feat/existing").unwrap();
+        assert!(existing_wt.is_dir());
+        assert_eq!(payload["cwd"], existing_wt.to_string_lossy().as_ref());
+
+        drop(module);
+        let _ = fs::remove_dir_all(
+            worktree_target(&repo, "feat/new")
+                .unwrap()
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap(),
+        );
+        let _ = fs::remove_dir_all(repo);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn launch_rejects_unknown_account_invalid_branch_and_missing_repo_without_creating() {
+        let (repo, _) = git_repo();
+        let root = tmp();
+        let wt_base = repo.parent().unwrap().join(format!(
+            "{}-wt",
+            repo.file_name().unwrap().to_string_lossy()
+        ));
+        let mut module = AgentsModule::default();
+        module.start(
+            &json!({
+                "accounts": {
+                    "work": root.join("acct-work"),
+                    "personal": root.join("acct-personal"),
+                },
+            }),
+            &mut Ctx::new(None, false, Waker::new(|| {})),
+        );
+        let mut cx = Ctx::new(None, false, Waker::new(|| {}));
+
+        let err = module
+            .command(
+                &Command::new(
+                    "agents.launch",
+                    vec![
+                        "unknown".into(),
+                        repo.to_string_lossy().into_owned(),
+                        "feat/ok".into(),
+                    ],
+                ),
+                &mut cx,
+            )
+            .unwrap_err();
+        assert!(err.contains("personal") && err.contains("work"));
+
+        for bad_branch in [
+            "",
+            "../escape",
+            "-flag",
+            "a..b",
+            "bad branch",
+            "feat.lock",
+            "a/",
+        ] {
+            assert!(
+                module
+                    .command(
+                        &Command::new(
+                            "agents.launch",
+                            vec![
+                                "work".into(),
+                                repo.to_string_lossy().into_owned(),
+                                bad_branch.into(),
+                            ],
+                        ),
+                        &mut cx,
+                    )
+                    .is_err(),
+                "expected invalid branch {bad_branch:?} to fail"
+            );
+        }
+
+        let missing = root.join("missing-repo");
+        assert!(
+            module
+                .command(
+                    &Command::new(
+                        "agents.launch",
+                        vec![
+                            "work".into(),
+                            missing.to_string_lossy().into_owned(),
+                            "feat/ok".into(),
+                        ],
+                    ),
+                    &mut cx,
+                )
+                .is_err()
+        );
+        let non_git = root.join("plain-dir");
+        fs::create_dir_all(&non_git).unwrap();
+        assert!(
+            module
+                .command(
+                    &Command::new(
+                        "agents.launch",
+                        vec![
+                            "work".into(),
+                            non_git.to_string_lossy().into_owned(),
+                            "feat/ok".into(),
+                        ],
+                    ),
+                    &mut cx,
+                )
+                .is_err()
+        );
+        assert!(!wt_base.exists());
+        assert!(!root.join("missing-repo-wt").exists());
+        assert!(!root.join("plain-dir-wt").exists());
+
+        let _ = fs::remove_dir_all(repo);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn resume_targets_explicit_repo_or_focused_pane_cwd_and_validates_account() {
+        let root = tmp();
+        let explicit_repo = root.join("explicit");
+        let focused_repo = root.join("focused");
+        let acct_work = root.join("acct-work");
+        let acct_personal = root.join("acct-personal");
+        let fake_claude = root.join("fake-claude.sh");
+        fs::create_dir_all(&explicit_repo).unwrap();
+        fs::create_dir_all(&focused_repo).unwrap();
+
+        let mut module = AgentsModule::default();
+        module.start(
+            &json!({
+                "accounts": {
+                    "work": acct_work,
+                    "personal": acct_personal,
+                },
+                "program": fake_claude,
+            }),
+            &mut Ctx::new(None, false, Waker::new(|| {})),
+        );
+
+        let mut cx = Ctx::new(None, false, Waker::new(|| {}));
+        module
+            .command(
+                &Command::new(
+                    "agents.resume",
+                    vec!["work".into(), explicit_repo.to_string_lossy().into_owned()],
+                ),
+                &mut cx,
+            )
+            .unwrap();
+        let effects = cx.take_effects();
+        let [Effect::Run(cmd)] = effects.as_slice() else {
+            panic!("expected resume tab.new command");
+        };
+        assert_eq!(cmd.name, "tab.new");
+        assert_eq!(cmd.args[0], "shell");
+        let payload: Value = serde_json::from_str(&cmd.args[1]).unwrap();
+        assert_eq!(payload["cwd"], explicit_repo.to_string_lossy().as_ref());
+        assert_eq!(
+            payload["env"]["CLAUDE_CONFIG_DIR"],
+            acct_work.to_string_lossy().as_ref()
+        );
+        assert_eq!(payload["program"], fake_claude.to_string_lossy().as_ref());
+        assert_eq!(payload["args"], json!(["--resume"]));
+        assert_eq!(payload["title"], "work · resume");
+
+        module.on_bus(
+            &BusEvent {
+                name: "layout.changed".into(),
+                payload: json!({
+                    "tabs": [{
+                        "active": true,
+                        "panes": [
+                            {"slot": 1, "kind": "shell", "focused": false},
+                            {"slot": 2, "kind": "shell", "focused": true}
+                        ]
+                    }]
+                }),
+            },
+            &mut Ctx::new(None, false, Waker::new(|| {})),
+        );
+        module
+            .shared
+            .lock()
+            .unwrap()
+            .panes
+            .insert(2, agent_pane(&focused_repo));
+
+        let mut cx = Ctx::new(None, false, Waker::new(|| {}));
+        module
+            .command(
+                &Command::new("agents.resume", vec!["personal".into()]),
+                &mut cx,
+            )
+            .unwrap();
+        let effects = cx.take_effects();
+        let [Effect::Run(cmd)] = effects.as_slice() else {
+            panic!("expected focused-pane resume tab.new command");
+        };
+        let payload: Value = serde_json::from_str(&cmd.args[1]).unwrap();
+        assert_eq!(payload["cwd"], focused_repo.to_string_lossy().as_ref());
+        assert_eq!(
+            payload["env"]["CLAUDE_CONFIG_DIR"],
+            acct_personal.to_string_lossy().as_ref()
+        );
+        assert_eq!(payload["args"], json!(["--resume"]));
+        assert_eq!(payload["title"], "personal · resume");
+
+        let err = module
+            .command(
+                &Command::new("agents.resume", vec!["missing".into()]),
+                &mut cx,
+            )
+            .unwrap_err();
+        assert!(err.contains("personal") && err.contains("work"));
+        assert!(
+            module
+                .command(
+                    &Command::new(
+                        "agents.resume",
+                        vec![
+                            "work".into(),
+                            root.join("no-such-dir").to_string_lossy().into_owned(),
+                        ],
+                    ),
+                    &mut cx,
+                )
+                .is_err()
+        );
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn register_declares_launch_resume_commands_and_account_fallback_token() {
+        let mut module = AgentsModule::default();
+        let mut reg = term_core::Registry::default();
+        let name = module.name();
+        module.register(&mut reg.for_module(0, name));
+        assert!(reg.commands.contains_key("agents.launch"));
+        assert!(reg.commands.contains_key("agents.resume"));
+        assert!(
+            reg.tokens.iter().any(|token| {
+                token.name == "agents.account" && token.fallback == Some("ui.muted")
+            })
+        );
     }
 }
