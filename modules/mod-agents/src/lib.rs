@@ -408,11 +408,12 @@ fn scan_collisions_with(
             else {
                 continue;
             };
-            let root = resolve_git_path(cwd, root.trim());
-            let common = resolve_git_path(cwd, common.trim());
-            if root.as_os_str().is_empty() || common.as_os_str().is_empty() {
+            let (Some(root), Some(common)) = (
+                canonical_git_path(cwd, Path::new(root.trim())),
+                canonical_git_path(cwd, Path::new(common.trim())),
+            ) else {
                 continue;
-            }
+            };
             resolved.insert(*slot, (root.clone(), common.clone()));
             repos.entry(common).or_default();
         }
@@ -459,15 +460,15 @@ fn common_dir_from_metadata(cwd: &Path) -> Option<PathBuf> {
     loop {
         let dot_git = current.join(".git");
         if dot_git.is_dir() {
-            let common = read_common_dir(&dot_git).unwrap_or(dot_git);
-            return fs::canonicalize(common).ok();
+            let common = read_common_dir(&dot_git).unwrap_or_else(|| dot_git.clone());
+            return canonical_git_path(&dot_git, &common);
         }
         if dot_git.is_file() {
             let pointer = fs::read_to_string(&dot_git).ok()?;
             let git_dir = pointer.trim().strip_prefix("gitdir:")?.trim();
-            let git_dir = resolve_git_path(&current, git_dir);
-            let common = read_common_dir(&git_dir).unwrap_or(git_dir);
-            return fs::canonicalize(common).ok();
+            let git_dir = canonical_git_path(&current, Path::new(git_dir))?;
+            let common = read_common_dir(&git_dir).unwrap_or_else(|| git_dir.clone());
+            return canonical_git_path(&git_dir, &common);
         }
         if !current.pop() {
             return None;
@@ -477,15 +478,14 @@ fn common_dir_from_metadata(cwd: &Path) -> Option<PathBuf> {
 
 fn read_common_dir(git_dir: &Path) -> Option<PathBuf> {
     let value = fs::read_to_string(git_dir.join("commondir")).ok()?;
-    Some(resolve_git_path(git_dir, value.trim()))
+    Some(PathBuf::from(value.trim()))
 }
 
-fn resolve_git_path(base: &Path, value: &str) -> PathBuf {
-    let path = PathBuf::from(value);
+fn canonical_git_path(base: &Path, path: &Path) -> Option<PathBuf> {
     if path.is_absolute() {
-        path
+        fs::canonicalize(path).ok()
     } else {
-        base.join(path)
+        fs::canonicalize(base.join(path)).ok()
     }
 }
 
@@ -1005,9 +1005,10 @@ mod tests {
     }
 
     #[test]
-    fn collisions_notify_once_publish_and_clear_when_resolved() {
+    fn symlink_cwd_collisions_notify_once_publish_and_clear_when_resolved() {
         let root = tmp();
         let repo = root.join("repo");
+        let repo_link = root.join("repo-link");
         let second = root.join("second-worktree");
         fs::create_dir_all(&repo).unwrap();
         git(&repo, &["init", "--quiet"]);
@@ -1030,10 +1031,11 @@ mod tests {
                 second.to_str().unwrap(),
             ],
         );
+        std::os::unix::fs::symlink(&repo, &repo_link).unwrap();
         fs::write(repo.join("shared.rs"), "main edit\n").unwrap();
         fs::write(second.join("shared.rs"), "second edit\n").unwrap();
 
-        let panes = BTreeMap::from([(1, agent_pane(&repo)), (2, agent_pane(&second))]);
+        let panes = BTreeMap::from([(1, agent_pane(&repo_link)), (2, agent_pane(&second))]);
         let shared = Arc::new(Mutex::new(Shared {
             panes,
             locations: HashMap::from([
