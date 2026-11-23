@@ -250,6 +250,8 @@ mod tests {
     use std::io::{self, Read};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::process::Command;
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -357,5 +359,63 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"private contents");
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn private_file_xdg_child() {
+        let Some(root) = std::env::var_os("TERM_PASTE_TEST_ROOT") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let path = private_file(None, "runtime-test", b"contents").unwrap();
+        let expected = root.join("term/paste");
+        assert_eq!(path.parent(), Some(expected.as_path()));
+        assert_eq!(fs::read(&path).unwrap(), b"contents");
+        fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn private_file_uses_xdg_runtime_path() {
+        let root = std::env::temp_dir().join(format!("term-pty-xdg-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "unix::tests::private_file_xdg_child"])
+            .env("TERM_PASTE_TEST_ROOT", &root)
+            .env("XDG_RUNTIME_DIR", &root)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn private_file_temp_child() {
+        let Some(root) = std::env::var_os("TERM_PASTE_TEST_ROOT") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let path = private_file(None, "temp-test", b"contents").unwrap();
+        let expected = root.join("term/paste");
+        assert_eq!(path.parent(), Some(expected.as_path()));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn private_file_falls_back_to_private_temp_subdir() {
+        let root = std::env::temp_dir().join(format!("term-pty-temp-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "unix::tests::private_file_temp_child"])
+            .env("TERM_PASTE_TEST_ROOT", &root)
+            .env("TMPDIR", &root)
+            .env_remove("XDG_RUNTIME_DIR")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -1171,64 +1171,6 @@ mod tests {
         assert!(status.success());
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn private_file_xdg_child() {
-        let Some(root) = std::env::var_os("TERM_PASTE_TEST_ROOT") else {
-            return;
-        };
-        let root = PathBuf::from(root);
-        let path = term_pty::private_file(None, "runtime-test", b"contents").unwrap();
-        let expected = root.join("term/paste");
-        assert_eq!(path.parent(), Some(expected.as_path()));
-        assert_eq!(std::fs::read(&path).unwrap(), b"contents");
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn private_file_uses_xdg_runtime_path() {
-        let root = std::env::temp_dir().join(format!("term-shell-xdg-{}", std::process::id()));
-        std::fs::create_dir(&root).unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::private_file_xdg_child"])
-            .env("TERM_PASTE_TEST_ROOT", &root)
-            .env("XDG_RUNTIME_DIR", &root)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn private_file_temp_child() {
-        let Some(root) = std::env::var_os("TERM_PASTE_TEST_ROOT") else {
-            return;
-        };
-        let root = PathBuf::from(root);
-        let path = term_pty::private_file(None, "temp-test", b"contents").unwrap();
-        let expected = root.join("term/paste");
-        assert_eq!(path.parent(), Some(expected.as_path()));
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn private_file_falls_back_to_private_temp_subdir() {
-        let root = std::env::temp_dir().join(format!("term-shell-temp-{}", std::process::id()));
-        std::fs::create_dir(&root).unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::private_file_temp_child"])
-            .env("TERM_PASTE_TEST_ROOT", &root)
-            .env("TMPDIR", &root)
-            .env_remove("XDG_RUNTIME_DIR")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
     #[test]
     fn shell_send_writes_only_to_the_requested_pty() {
         let theme = Theme::default();
