@@ -1,3 +1,4 @@
+pub mod index;
 pub mod panel;
 pub mod stats;
 

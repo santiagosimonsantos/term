@@ -16,7 +16,6 @@ Se edita y commitea **antes** de lanzar y al terminar un agente. Si unas rutas a
 |---|---|---|---|---|---|
 | agy-3 | claude principal | X-2 | `modules/mod-video/` | `~/dev/terminal-wt/agy-3` (`agy/x2-video`) | 2026-11-23 18:00 |
 | agy-4 | claude principal | X-4 | `modules/mod-script/`, contrato en `term-core` y su uso en `term-app` | `~/dev/terminal-wt/agy-4` (`agy/x4-lua`) | 2026-11-23 18:00 |
-| agy | claude principal | X-1a | `modules/mod-usage/src/index/` | `~/dev/terminal-wt/agy` (`agy/x1a-usage-index`) | 2026-11-23 17:30 |
 | agy-2 | claude principal | X-1b | `modules/mod-usage/src/panel/`, `crates/term-widgets/` | `~/dev/terminal-wt/agy-2` (`agy/x1b-usage-panel`) | 2026-11-23 17:30 |
 
 ## Avisos
