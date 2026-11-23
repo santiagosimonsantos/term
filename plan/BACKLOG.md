@@ -71,7 +71,7 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 
 | Id | Qué | Dueño | Criterio observable | Estado |
 |---|---|---|---|---|
-| X-1a | `mod-usage`: índice de uso (`UsageStats`) desde Claude Code, codex y agy | agy | test con ficheros de ejemplo de las tres fuentes da las filas esperadas; leer solo lo nuevo de un fichero que crece; 0 lecturas en reposo | abierto |
+| X-1a | `mod-usage`: índice de uso (`UsageStats`) desde Claude Code, codex y agy | agy | test con ficheros de ejemplo de las tres fuentes da las filas esperadas; leer solo lo nuevo de un fichero que crece; 0 lecturas en reposo | hecho (71fd5c1) |
 | X-1b | `mod-usage`: panel `usage-panel` como `assets/HXqFtqPXgAAf9KE.jpeg` en capa superpuesta, pestaña o zona | agy | `termctl run usage.open` lo abre; `esc` lo cierra; filtros 7/30/90/Todo con ratón y teclado; captura en vivo | abierto |
 | X-2 | `mod-video`: reproductor con `ffmpeg` en proceso aparte; play/pausa, fotograma a fotograma, velocidad | agy | `termctl run video.open <f>.webm` | abierto |
 | X-3 | Grabaciones asciinema `.cast` reproducidas por `term-vt` (`mod-video`, componente `cast`) | agy | `termctl run cast.open x.cast`; la rejilla final es igual a la de pasar los mismos bytes de golpe | hecho (66d0cc7; verificador 9 OK, en vivo evidence/claude/x3-cast.png; sin revisión cruzada: codex sin cuota) |

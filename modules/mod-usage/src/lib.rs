@@ -1,3 +1,4 @@
+pub mod index;
 pub mod stats;
 
 use std::collections::{BTreeMap, HashSet};
