@@ -65,6 +65,7 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 - 2026-11-23 15:11: codex agotó la cuota otra vez (vuelve el 22-dic 17:38). C-0 y C-3 quedaron con cambios sin commitear en ~/dev/terminal-wt/codex y codex-2; los retoma agy (Gemini; su bolsa Claude vuelve ~18:20).
 - 2026-11-23: C-0 integrado (tab.new con config por instancia; mod-shell cwd/env/title; 2c4fa6e, terminado por agy). Desbloquea C-4.
 - 2026-11-23 15:30: tanda 3c integrada (C-0 tab.new con entorno, C-1 enjambre.sh, C-2 worktrees.sh, C-3 CI por panel, C-4 launch/resume). Ola 3 hecha salvo F-11 (en pausa). Pendientes menores: pintar ci y color de cuenta en la barra lateral, N-1 notify-send huérfano, N-2 relayout pierde pestañas.
+- 2026-11-23 17:50: ola 4 diseñada y aprobada (ARQUITECTURA §5). X-3 integrado (mod-video, .cast; 66d0cc7, en vivo OK). X-1a/X-1b con encargo y worktree pero sin lanzar (el control de permisos bloqueó `bus ask`). X-4 espera que el usuario revise el contrato de term-core.
 
 ### Cierre de la sesión 2026-11-22 (para retomar)
 - **Hecho**: ola 0 salvo B-4; ola 1 salvo T-9 (`grep` en `BACKLOG.md`: 15/40). `main` en verde (`tools/ci.sh`).
