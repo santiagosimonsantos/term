@@ -63,6 +63,7 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 - 2026-11-23: A-3 integrado (e0dfacd) tras 4 rondas; seguridad: ESC/C0/C1/DEL filtrados en bracketed paste, ficheros 0600 en dir 0700 (XDG_RUNTIME_DIR o temp_dir/term-<uid>). Opcional pendiente: helper ensure_private_dir en term-pty/src/unix.rs y test de paste/ preexistente 0755. G-1 integrado (2e8cf8e).
 - 2026-11-23 14:20: tandas 3a y 3b integradas (A-1..A-5, G-1, G-2, G-3). Ola 3: F-1,2,3,4,6,9,12,13 hechas; F-11 en pausa; quedan F-5, F-7, F-8, F-10, F-14 (tanda 3c, sin diseñar: necesita pestañas con entorno propio).
 - 2026-11-23 15:11: codex agotó la cuota otra vez (vuelve el 22-dic 17:38). C-0 y C-3 quedaron con cambios sin commitear en ~/dev/terminal-wt/codex y codex-2; los retoma agy (Gemini; su bolsa Claude vuelve ~18:20).
+- 2026-11-23: C-0 integrado (tab.new con config por instancia; mod-shell cwd/env/title; 2c4fa6e, terminado por agy). Desbloquea C-4.
 
 ### Cierre de la sesión 2026-11-22 (para retomar)
 - **Hecho**: ola 0 salvo B-4; ola 1 salvo T-9 (`grep` en `BACKLOG.md`: 15/40). `main` en verde (`tools/ci.sh`).
