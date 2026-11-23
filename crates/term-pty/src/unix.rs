@@ -30,14 +30,11 @@ pub fn private_file(
     #[cfg(target_os = "linux")]
     let dir = match dir {
         Some(dir) => dir,
-        None => PathBuf::from(
-            std::env::var_os("XDG_RUNTIME_DIR")
-                .filter(|path| !path.is_empty())
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::NotFound, "XDG_RUNTIME_DIR is not set")
-                })?,
-        )
-        .join("term/paste"),
+        None => std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("term/paste"),
     };
     #[cfg(not(target_os = "linux"))]
     let dir = dir.unwrap_or_else(std::env::temp_dir);

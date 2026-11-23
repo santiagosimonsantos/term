@@ -23,6 +23,7 @@ struct ShellTarget {
     writer: Weak<Mutex<File>>,
     vt: Weak<Mutex<Vt>>,
     paste_to_file: usize,
+    private_dir: Option<PathBuf>,
     temp_files: Arc<Mutex<Vec<PathBuf>>>,
 }
 
@@ -30,6 +31,7 @@ struct ShellTarget {
 pub struct ShellModule {
     active: Arc<Mutex<Option<Weak<Mutex<ViewState>>>>>,
     targets: ShellTargets,
+    private_dir: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -64,6 +66,7 @@ struct Shell {
     view: Arc<Mutex<ViewState>>,
     active: Arc<Mutex<Option<Weak<Mutex<ViewState>>>>>,
     paste_to_file: usize,
+    private_dir: Option<PathBuf>,
     temp_files: Arc<Mutex<Vec<PathBuf>>>,
     selection_start: Option<(usize, usize)>,
     selection_end: Option<(usize, usize)>,
@@ -92,7 +95,7 @@ impl Module for ShellModule {
         reg.command("shell.paste", "Paste clipboard text into the shell");
         reg.command(
             "shell.send",
-            "Join arguments with spaces and paste to a slot; --submit adds CR; paste files are removed when the shell closes",
+            "Join arguments with spaces and paste to a slot; without bracketed paste text is unfiltered; --submit adds CR; paste files are removed when the shell closes",
         );
         reg.command("shell.scroll", "Scroll the shell viewport");
         reg.subscribe("app.sync");
@@ -136,6 +139,7 @@ impl Module for ShellModule {
             slot,
             self.active.clone(),
             self.targets.clone(),
+            self.private_dir.clone(),
             cx.waker(),
         )))
     }
@@ -184,6 +188,7 @@ impl Module for ShellModule {
                         writer: target.writer.clone(),
                         vt: target.vt.clone(),
                         paste_to_file: target.paste_to_file,
+                        private_dir: target.private_dir.clone(),
                         temp_files: target.temp_files.clone(),
                     })
                     .ok_or_else(|| format!("no shell at slot {slot}"))?;
@@ -225,12 +230,12 @@ impl Component for Shell {
                 if std::mem::take(&mut self.ignore_next_text) {
                     Handled::Yes
                 } else {
-                    self.write_text(text, false)
+                    self.write_text(text)
                 }
             }
             Event::Paste(text) => {
                 self.ignore_next_text = false;
-                self.write_text(text, true)
+                self.write_paste(text, cx)
             }
             Event::Mouse(mouse) => self.mouse(*mouse, cx),
             Event::Focus(false) => {
@@ -371,9 +376,7 @@ impl Shell {
             OsString::from("TERM_PANE"),
             OsString::from(self.slot.to_string()),
         );
-        if !options.env.contains_key(&OsString::from("TERM_SOCKET"))
-            && let Some(socket) = std::env::var_os("TERM_SOCKET")
-        {
+        if let Some(socket) = std::env::var_os("TERM_SOCKET") {
             options.env.insert(OsString::from("TERM_SOCKET"), socket);
         }
         options.cols = cols;
@@ -399,6 +402,7 @@ impl Shell {
                     writer: Arc::downgrade(&writer),
                     vt: Arc::downgrade(&self.vt),
                     paste_to_file: self.paste_to_file,
+                    private_dir: self.private_dir.clone(),
                     temp_files: self.temp_files.clone(),
                 },
             );
@@ -451,15 +455,26 @@ impl Shell {
         Handled::Yes
     }
 
-    fn write_text(&mut self, text: &str, paste: bool) -> Handled {
-        if paste {
-            let bracketed = self.vt.lock().is_ok_and(|vt| vt.modes().bracketed_paste);
-            match paste_bytes(text, self.paste_to_file, bracketed, &self.temp_files) {
-                Ok(bytes) => self.write(&bytes),
-                Err(error) => eprintln!("shell paste: {error}"),
-            }
-        } else {
-            self.write(text.as_bytes());
+    fn write_text(&mut self, text: &str) -> Handled {
+        self.write(text.as_bytes());
+        Handled::Yes
+    }
+
+    fn write_paste(&mut self, text: &str, cx: &mut Ctx) -> Handled {
+        let bracketed = self.vt.lock().is_ok_and(|vt| vt.modes().bracketed_paste);
+        match paste_bytes(
+            text,
+            self.paste_to_file,
+            bracketed,
+            self.private_dir.as_deref(),
+            &self.temp_files,
+        ) {
+            Ok(bytes) => self.write(&bytes),
+            Err(error) => cx.effect(Effect::Notify {
+                title: "term".into(),
+                body: error,
+                slot: cx.slot,
+            }),
         }
         Handled::Yes
     }
@@ -677,7 +692,13 @@ fn send_to_target(target: &ShellTarget, text: &str, submit: bool) -> Result<(), 
         .map_err(|_| "shell terminal poisoned")?
         .modes()
         .bracketed_paste;
-    let mut bytes = paste_bytes(text, target.paste_to_file, bracketed, &target.temp_files)?;
+    let mut bytes = paste_bytes(
+        text,
+        target.paste_to_file,
+        bracketed,
+        target.private_dir.as_deref(),
+        &target.temp_files,
+    )?;
     if submit {
         bytes.push(b'\r');
     }
@@ -692,10 +713,11 @@ fn paste_bytes(
     text: &str,
     paste_to_file: usize,
     bracketed: bool,
+    private_dir: Option<&std::path::Path>,
     temp_files: &Mutex<Vec<PathBuf>>,
 ) -> Result<Vec<u8>, String> {
     let path = if text.len() > paste_to_file {
-        let path = create_paste_file(text).map_err(|error| error.to_string())?;
+        let path = create_paste_file(text, private_dir).map_err(|error| error.to_string())?;
         match temp_files.lock() {
             Ok(mut files) => files.push(path.clone()),
             Err(_) => {
@@ -712,7 +734,11 @@ fn paste_bytes(
         .map(|path| path.to_string_lossy().as_bytes().to_vec())
         .unwrap_or_else(|| text.as_bytes().to_vec());
     if bracketed && path.is_none() {
-        payload.retain(|byte| *byte >= 0x20 || matches!(*byte, b'\n' | b'\t'));
+        payload = String::from_utf8_lossy(&payload)
+            .chars()
+            .filter(|ch| matches!(ch, '\n' | '\t') || !ch.is_control())
+            .collect::<String>()
+            .into_bytes();
     }
     let mut bytes = Vec::with_capacity(payload.len() + if bracketed { 12 } else { 0 });
     if bracketed {
@@ -725,14 +751,11 @@ fn paste_bytes(
     Ok(bytes)
 }
 
-fn create_paste_file(text: &str) -> std::io::Result<PathBuf> {
-    #[cfg(test)]
-    let test_dir = std::env::temp_dir().join(format!("term-paste-tests-{}", std::process::id()));
-    #[cfg(test)]
-    let dir = Some(test_dir.as_path());
-    #[cfg(not(test))]
-    let dir = None;
-    term_pty::private_file(dir, "term-paste", text.as_bytes())
+fn create_paste_file(
+    text: &str,
+    private_dir: Option<&std::path::Path>,
+) -> std::io::Result<PathBuf> {
+    term_pty::private_file(private_dir, "term-paste", text.as_bytes())
 }
 
 fn paste_to_file_limit(config: &serde_json::Value) -> usize {
@@ -763,6 +786,7 @@ fn make_shell(
     slot: u64,
     active: Arc<Mutex<Option<Weak<Mutex<ViewState>>>>>,
     targets: ShellTargets,
+    private_dir: Option<PathBuf>,
     waker: term_core::Waker,
 ) -> Shell {
     let vt = Arc::new(Mutex::new(Vt::new(80, 24, 10_000)));
@@ -780,6 +804,7 @@ fn make_shell(
         view: Arc::new(Mutex::new(ViewState::default())),
         active,
         paste_to_file: paste_to_file_limit(config),
+        private_dir,
         temp_files: Arc::new(Mutex::new(Vec::new())),
         selection_start: None,
         selection_end: None,
@@ -967,11 +992,21 @@ mod tests {
     }
 
     fn shell_with(config: &serde_json::Value, slot: u64, targets: ShellTargets) -> Shell {
+        shell_with_dir(config, slot, targets, None)
+    }
+
+    fn shell_with_dir(
+        config: &serde_json::Value,
+        slot: u64,
+        targets: ShellTargets,
+        private_dir: Option<PathBuf>,
+    ) -> Shell {
         make_shell(
             config,
             slot,
             Arc::new(Mutex::new(None)),
             targets,
+            private_dir,
             Waker::new(|| {}),
         )
     }
@@ -1114,14 +1149,84 @@ mod tests {
     }
 
     #[test]
-    fn shell_exports_term_socket_to_the_child_process() {
+    fn term_socket_env_child() {
+        let Some(expected) = std::env::var_os("TERM_SOCKET_TEST_EXPECTED") else {
+            return;
+        };
         let theme = Theme::default();
         let mut shell = shell("printf %s \"$TERM_SOCKET\"; sleep 1");
-        shell.spawn.as_mut().unwrap().env.insert(
-            OsString::from("TERM_SOCKET"),
-            OsString::from("/tmp/term-socket-test"),
-        );
-        wait_scene(&mut shell, &theme, "/tmp/term-socket-test");
+        wait_scene(&mut shell, &theme, expected.to_str().unwrap());
+    }
+
+    #[test]
+    fn shell_exports_term_socket_from_process_environment() {
+        let expected =
+            std::env::temp_dir().join(format!("term-socket-test-{}", std::process::id()));
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::term_socket_env_child"])
+            .env("TERM_SOCKET", &expected)
+            .env("TERM_SOCKET_TEST_EXPECTED", &expected)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn private_file_xdg_child() {
+        let Some(root) = std::env::var_os("TERM_PASTE_TEST_ROOT") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let path = term_pty::private_file(None, "runtime-test", b"contents").unwrap();
+        let expected = root.join("term/paste");
+        assert_eq!(path.parent(), Some(expected.as_path()));
+        assert_eq!(std::fs::read(&path).unwrap(), b"contents");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn private_file_uses_xdg_runtime_path() {
+        let root = std::env::temp_dir().join(format!("term-shell-xdg-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::private_file_xdg_child"])
+            .env("TERM_PASTE_TEST_ROOT", &root)
+            .env("XDG_RUNTIME_DIR", &root)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn private_file_temp_child() {
+        let Some(root) = std::env::var_os("TERM_PASTE_TEST_ROOT") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let path = term_pty::private_file(None, "temp-test", b"contents").unwrap();
+        let expected = root.join("term/paste");
+        assert_eq!(path.parent(), Some(expected.as_path()));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn private_file_falls_back_to_private_temp_subdir() {
+        let root = std::env::temp_dir().join(format!("term-shell-temp-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::private_file_temp_child"])
+            .env("TERM_PASTE_TEST_ROOT", &root)
+            .env("TMPDIR", &root)
+            .env_remove("XDG_RUNTIME_DIR")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1174,8 +1279,9 @@ mod tests {
         let config = options("stty raw -echo; printf '\\033[?2004hREADY'; cat -v");
         let mut shell = component(&mut module, 54, &config);
         wait_component_text(shell.as_mut(), &theme, "READY");
-        send(&mut module, 54, "before\x1b[201~after").unwrap();
+        send(&mut module, 54, "before\r\u{7f}\u{9b}[201~after").unwrap();
         let contents = wait_component_text(shell.as_mut(), &theme, "before[201~after");
+        assert!(!contents.contains("before^M^?"));
         assert!(!contents.contains("before^[[201~after"));
         assert!(contents.contains("^[[200~before[201~after^[[201~"));
     }
@@ -1190,6 +1296,29 @@ mod tests {
         let contents = wait_scene(&mut shell, &theme, "before[201~after");
         assert!(!text(&contents).contains("before^[[201~after"));
         assert!(text(&contents).contains("^[[200~before[201~after^[[201~"));
+    }
+
+    #[test]
+    fn clipboard_paste_failure_notifies_the_panel() {
+        let occupied =
+            std::env::temp_dir().join(format!("term-paste-occupied-{}", std::process::id()));
+        std::fs::write(&occupied, b"file").unwrap();
+        let mut config = options("sleep 1");
+        config["paste_to_file"] = serde_json::json!(0);
+        let mut shell =
+            shell_with_dir(&config, 88, ShellTargets::default(), Some(occupied.clone()));
+        let mut cx = Ctx::new(Some(SlotId(88)), true, Waker::new(|| {}));
+        shell.on_event(&Event::Paste("large".into()), &mut cx);
+        assert!(matches!(
+            cx.take_effects().as_slice(),
+            [Effect::Notify {
+                title,
+                body,
+                slot: Some(SlotId(88))
+            }] if title == "term" && !body.is_empty()
+        ));
+        assert!(shell.pending_input.is_empty());
+        std::fs::remove_file(occupied).unwrap();
     }
 
     #[test]
@@ -1215,6 +1344,9 @@ mod tests {
         let mut module = ShellModule::default();
         let mut config = options("stty raw -echo; printf READY; cat -v");
         config["paste_to_file"] = serde_json::json!(4);
+        let private_dir =
+            std::env::temp_dir().join(format!("term-shell-paste-test-{}", std::process::id()));
+        module.private_dir = Some(private_dir.clone());
         let mut shell = component(&mut module, 61, &config);
         wait_component_text(shell.as_mut(), &theme, "READY");
         send(&mut module, 61, "large message").unwrap();
