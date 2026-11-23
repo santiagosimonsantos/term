@@ -14,7 +14,7 @@ Se edita y commitea **antes** de lanzar y al terminar un agente. Si unas rutas a
 
 | Agente | Orquestador | Encargo | Rutas | Worktree | Desde |
 |---|---|---|---|---|---|
-| codex | claude principal | C-0 | `crates/term-app/`, `modules/mod-shell/` | `~/dev/terminal-wt/codex` | 2026-11-23 |
-| codex (2) | claude principal | C-3 | `tools/ci.sh` (resultado), `modules/mod-agents/` | `~/dev/terminal-wt/codex-2` | 2026-11-23 |
+| agy (en worktree codex; codex sin cuota hasta 22-dic) | claude principal | C-0 | `crates/term-app/`, `modules/mod-shell/` | `~/dev/terminal-wt/codex` | 2026-11-23 |
+| agy (en worktree codex-2; codex sin cuota) | claude principal | C-3 | `tools/ci.sh` (resultado), `modules/mod-agents/` | `~/dev/terminal-wt/codex-2` | 2026-11-23 |
 
 ## Avisos
