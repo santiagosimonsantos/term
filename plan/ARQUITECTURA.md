@@ -117,6 +117,27 @@ pub trait Component {
 - Módulos externos sin compilar: cualquier programa TUI corre en un panel de shell, y cualquier
   proceso puede manejar la terminal por el canal de control.
 
+### Disposición: comandos y eventos (ola 2)
+
+El árbol de paneles es de `term-app`; los módulos lo cambian solo con comandos y lo leen solo por el evento `layout.changed`.
+
+| Comando (`term-app`) | Efecto |
+|---|---|
+| `tab.new [componente]` | pestaña nueva en el `Stack` central (por defecto, el componente de `center`) |
+| `tab.close` · `tab.next` · `tab.prev` · `tab.select <n>` · `tab.move <left\|right>` | cerrar, cambiar y reordenar pestañas (`n` desde 1) |
+| `pane.split <right\|down> [componente]` | divide el panel con foco |
+| `pane.close` | cierra el panel con foco; la pestaña sin paneles se cierra; sin pestañas, la app sale |
+| `pane.focus <next\|prev\|left\|right\|up\|down\|<slot>>` | mueve el foco |
+
+| Evento | Quién lo publica | Carga |
+|---|---|---|
+| `pane.title` | el componente (p. ej. `mod-shell`, título OSC 0/2) | `{"slot": n, "title": "…"}` |
+| `pane.exited` | el componente cuyo proceso terminó | `{"slot": n}`; la app cierra el panel |
+| `layout.changed` | `term-app`, tras cualquier cambio de pestañas, paneles, foco, título o zonas | `{"tabs": [{"active": bool, "title": "…", "panes": [{"slot": n, "kind": "shell", "title": "…", "focused": bool}]}], "zones": [{"name": "sidebar", "visible": bool}]}` |
+
+- La cabecera de pestañas es el `Header` del `Stack` central: la app la crea si algún módulo registra el componente `tabs`.
+- El título de una pestaña es el del panel con foco dentro de ella.
+
 ## 6. Configuración y temas
 
 Ficheros en `~/.config/term/` (Linux) y `~/Library/Application Support/term/` o `~/.config/term/` (macOS):

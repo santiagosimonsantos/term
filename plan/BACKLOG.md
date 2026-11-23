@@ -38,11 +38,12 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 
 | Id | Qué | Dueño | Criterio observable | Estado |
 |---|---|---|---|---|
-| L-1 | `mod-tabs` y divisiones de panel | agy | crear/cerrar/mover pestañas y divisiones con teclas | abierto |
-| L-2 | `mod-statusbar` | agy | barra con tokens propios en el tema | abierto |
-| L-3 | `mod-sidebar` (lista de paneles) | agy | `layout.toggle sidebar` por tecla y por `termctl` | abierto |
-| L-4 | Atajos configurables y `layout.*` | codex | atajo nuevo en `config.toml` funciona sin reiniciar | abierto |
-| L-5 | `term-widgets`: tarjeta, número grande, sparkline, barras, mapa de calor, tabla, botón/pestaña | agy | galería de widgets en un panel de prueba (evidencia) con colores solo del tema | abierto |
+| L-1 | `mod-tabs`: tira de pestañas en la cabecera del `Stack` (tanda 2b) | codex | 3 pestañas visibles; clic cambia y cierra; `hide_single` | abierto |
+| L-2 | `mod-statusbar`: segmentos `title`, `tabs`, `clock` configurables (tanda 2b, tras L-3) | agy | barra con tokens propios en el tema; CPU en reposo sigue en 0 % | abierto |
+| L-3 | `mod-sidebar`: lista de pestañas y paneles (tanda 2b) | agy | `layout.toggle sidebar` por tecla y por `termctl`; clic enfoca el panel | abierto |
+| L-4 | Árbol de paneles en `term-app`: `tab.*`, `pane.*`, evento `layout.changed`, atajos por defecto; `mod-shell` publica `pane.title`/`pane.exited` (tanda 2a) | codex | crear/cerrar/mover pestañas y divisiones con teclas y `termctl`; atajo nuevo en `config.toml` sin reiniciar | abierto |
+| L-5 | `term-widgets`: tarjeta, número grande, sparkline, barras, mapa de calor, tabla, lista, botón/pestaña, insignia (tanda 2a) | agy | un test de `Scene` por widget; se ven en L-2/L-3 | abierto |
+| I-1 | Borrar el socket de control al recibir SIGTERM/SIGINT (tanda 2b, tras L-1) | codex | `kill -TERM` → el socket desaparece | abierto |
 
 ## Ola 3: agentes
 
