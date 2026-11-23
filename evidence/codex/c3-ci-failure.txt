@@ -1,0 +1,13 @@
+Simulación: fmt falla intencionadamente; fixture temporal con cambios sin commitear.
+
+
+fmt      FALLA     0s  cargo fmt --all
+clippy   ok        0s  0 avisos
+test     ok        0s  0 pasan
+deps     ok        0s  
+colors   ok        0s  
+platform ok        0s  
+guards-test ok        0s  
+ci: FAIL fmt en 0 s (4f7475e)
+
+result.json: {"sha":"4f7475ef3dc4f5ec01fdf4572db61e4a989b25f7","dirty":true,"ok":false,"failed":"fmt","ts":1795442995}
