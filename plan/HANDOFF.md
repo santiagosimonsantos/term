@@ -48,6 +48,7 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 - 2026-11-22: R-3 integrado (la PTY nace en el primer draw). Medido en Hyprland: el primer draw llega antes del mosaico (stty size 84x103 al arrancar, 84x419 a los 2 s; SIGWINCH llega). Programas que ignoran SIGWINCH (more) ven el tamaño inicial.
 - 2026-11-23: T-9 integrado (c023508). Linux (23a86f7, Core Ultra 7 265K): arranque 180 ms desde main (resolución 10 ms; otra pasada 190 ms, la primera 450 ms en frío), CPU reposo 0 %, RSS 404 MiB / anónima 34,4 MiB, cat 100 MB 853 ms (Alacritty no instalado), binario 16,68 MiB sin strip; latencia sin medir de verdad: `termctl` solo ya tarda 88 ms. macOS pendiente del usuario.
 - 2026-11-23: Alacritty 0.17.0 instalado. cat 100 MB, 3 muestras (819aa32): term mediana 899 ms, Alacritty 793 ms → fila P-4.
+- 2026-11-23: L-5 integrado (term-widgets, d463d26): 9 widgets, 12 tests; revisión cruzada codex + verificador sin FALLA.
 
 ### Cierre de la sesión 2026-11-22 (para retomar)
 - **Hecho**: ola 0 salvo B-4; ola 1 salvo T-9 (`grep` en `BACKLOG.md`: 15/40). `main` en verde (`tools/ci.sh`).

@@ -42,7 +42,7 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 | L-2 | `mod-statusbar`: segmentos `title`, `tabs`, `clock` configurables (tanda 2b, tras L-3) | agy | barra con tokens propios en el tema; CPU en reposo sigue en 0 % | abierto |
 | L-3 | `mod-sidebar`: lista de pestañas y paneles (tanda 2b) | agy | `layout.toggle sidebar` por tecla y por `termctl`; clic enfoca el panel | abierto |
 | L-4 | Árbol de paneles en `term-app`: `tab.*`, `pane.*`, evento `layout.changed`, atajos por defecto; `mod-shell` publica `pane.title`/`pane.exited` (tanda 2a) | codex | crear/cerrar/mover pestañas y divisiones con teclas y `termctl`; atajo nuevo en `config.toml` sin reiniciar | en curso (codex) |
-| L-5 | `term-widgets`: tarjeta, número grande, sparkline, barras, mapa de calor, tabla, lista, botón/pestaña, insignia (tanda 2a) | agy | un test de `Scene` por widget; se ven en L-2/L-3 | hecho |
+| L-5 | `term-widgets`: tarjeta, número grande, sparkline, barras, mapa de calor, tabla, lista, botón/pestaña, insignia (tanda 2a) | agy | un test de `Scene` por widget; se ven en L-2/L-3 | hecho (d463d26) |
 | I-1 | Borrar el socket de control al recibir SIGTERM/SIGINT (tanda 2b, tras L-1) | codex | `kill -TERM` → el socket desaparece | abierto |
 
 ## Ola 3: agentes
