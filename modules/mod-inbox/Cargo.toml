@@ -1,0 +1,10 @@
+[package]
+name = "mod-inbox"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+notify = "8"
+serde_json.workspace = true
+term-core = { path = "../../crates/term-core" }
