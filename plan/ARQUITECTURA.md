@@ -163,6 +163,14 @@ El árbol de paneles es de `term-app`; los módulos lo cambian solo con comandos
 | Campo `ci` en `agents.state` | `mod-agents` lo añade a cada panel con `cwd` si existe `<toplevel>/target/ci/result.json` y su `sha` es el `HEAD` de ese worktree: `{"ok", "failed", "ts"}`; si el `sha` no coincide con `HEAD` o `dirty` es cierto, `"stale": true`. Se recalcula al cambiar `result.json` o `HEAD`/la ref de la rama del worktree. |
 | `agents.launch <cuenta> <repo> <rama>` · `agents.resume <cuenta>` | `mod-agents`: crea (o reutiliza) el worktree `<repo>-wt/<rama>` y abre `tab.new shell {cwd, env: {CLAUDE_CONFIG_DIR}, program: "claude"[, args: ["--resume"]], title}`. Cuentas en `[modules.agents] accounts = { <nombre> = "<CLAUDE_CONFIG_DIR>" }`. |
 
+### Tamaño de letra en caliente (2026-11-23)
+
+| Pieza | Contrato |
+|---|---|
+| `font.size <n\|+n\|-n\|reset>` | Comando de `term-app`: fija el tamaño, lo sube o baja, o vuelve al de `config.toml`. Límites 6–72. No escribe en `config.toml`. |
+| Atajos por defecto | `term_platform::default_keys()`: `ctrl+=`/`ctrl+-`/`ctrl+0` en Linux, `cmd+=`/`cmd+-`/`cmd+0` en macOS → `font.size +1`, `-1`, `reset`. |
+| `font.changed` | Tras cambiar el tamaño (comando o recarga de config) `term-app` recalcula la celda, actualiza el render y publica `{"cell_width", "cell_height"}`; `mod-shell` lo escucha y redimensiona sus PTY (SIGWINCH) con la celda nueva. |
+
 ## 6. Configuración y temas
 
 Ficheros en `~/.config/term/` (Linux) y `~/Library/Application Support/term/` o `~/.config/term/` (macOS):

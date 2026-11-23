@@ -35,6 +35,7 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 | P-4 | `cat` de 100 MB no más lento que Alacritty (§9) | sin asignar | mediana de 3 en el banco ≤ Alacritty (2026-11-23, 819aa32: term 899 ms, Alacritty 793 ms; muestras 899/813/915 y 737/793/838) | abierto |
 | N-1 | `notify-send` queda huérfano al cerrar `term` (visto en vivo 2026-11-23): matar los pendientes al soltar el notificador | sin asignar | cerrar `term` con una notificación abierta no deja procesos `notify-send` | abierto |
 | N-2 | Cambiar `[layout]` en caliente pierde las pestañas extra creadas con `tab.new` (relayout solo reutiliza las del layout base; visto en la revisión de C-0) | sin asignar | recargar con otro layout conserva las pestañas abiertas y su entorno | abierto |
+| Z-1 | Tamaño de letra en caliente: `font.size` + atajos de zoom + los paneles abiertos se ajustan (`font.changed`) | agy | `ctrl+=` agranda la letra y `stty size` de una shell abierta cambia sin reiniciar | en curso (agy) |
 
 ## Ola 2: disposición y barras
 
