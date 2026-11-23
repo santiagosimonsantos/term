@@ -22,5 +22,10 @@ active = "#1e1e24"
 idle = "#141417"
 fg = "#7a7f8a"
 
+[usage]
+ok   = "#44aa44"
+warn = "#cc9933"
+over = "#cc4444"
+
 [agents]
 state = { working = "#4477cc", waiting = "#cc9933", error = "#cc4444", done = "#44aa44" }
