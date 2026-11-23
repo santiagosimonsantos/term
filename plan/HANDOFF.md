@@ -53,6 +53,7 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 - 2026-11-23: L-4 integrado (58840ae): tab.*/pane.*, layout.changed, atajos en term_platform::default_keys(). Revisión de agy + verificador, 2 rondas; en vivo con termctl, [1 | [2/3]] en evidence/claude/l4-panes.png. Capturas: solo `grim -T <stableId>` (con -g sale la pantalla visible del usuario, no el espacio 5) y shell neutra (`env -i`, `PS1='$ '`).
 - 2026-11-23: L-3 integrado (mod-sidebar, 20fdd4c): verificador + revisión de codex; en vivo layout.toggle sidebar por termctl (evidence/claude/l3-sidebar-*.png). Atajo por tecla sin probar en vivo (no se mandan teclas).
 - 2026-11-23: L-2 integrado (mod-statusbar, 160b433): verificador + revisión de codex; en vivo 1 fotograma en 65 s de reposo (el del minuto), evidence/claude/l2-statusbar.png. codex agotó su cuota a las 12:56 con 3 instancias; el usuario la amplió y volvió.
+- 2026-11-23: I-1 integrado (fa87d86): SIGTERM/SIGINT borran el socket (en vivo). P-3 integrado (cb6f9c2): solo strip = true, binario 12,06 MiB; panic=abort descartado (un pánico en una PTY tumbaría todas las shells). P-2: termctl tarda 2,3 ms (mediana 9, main); los 88 ms eran del banco (arranca python3 por cada lectura del reloj, 51 ms); reencargado arreglar el banco.
 
 ### Cierre de la sesión 2026-11-22 (para retomar)
 - **Hecho**: ola 0 salvo B-4; ola 1 salvo T-9 (`grep` en `BACKLOG.md`: 15/40). `main` en verde (`tools/ci.sh`).
