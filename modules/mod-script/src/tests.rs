@@ -22,7 +22,13 @@ fn fixture(name: &str, src: Option<&str>) -> Fixture {
     }
     let (tx, wakes) = mpsc::channel();
     let mut module = ScriptModule::new(dir.join("init.lua"));
-    let mut cx = Ctx::new(None, false, Waker::new(move || drop(tx.send(()))));
+    let mut cx = Ctx::new(
+        None,
+        false,
+        Waker::new(move || {
+            let _ = tx.send(());
+        }),
+    );
     module.start(&Value::Null, &mut cx);
     assert!(cx.take_effects().is_empty());
     Fixture { module, wakes, dir }
@@ -153,7 +159,13 @@ fn reload_starts_a_fresh_state_and_asks_for_keys_again() {
     .unwrap();
     let (tx, wakes) = mpsc::channel();
     f.wakes = wakes;
-    let mut cx = Ctx::new(None, false, Waker::new(move || drop(tx.send(()))));
+    let mut cx = Ctx::new(
+        None,
+        false,
+        Waker::new(move || {
+            let _ = tx.send(());
+        }),
+    );
     f.module.start(&Value::Null, &mut cx);
     assert_eq!(
         f.effects(1),
