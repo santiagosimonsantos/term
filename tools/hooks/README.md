@@ -18,6 +18,14 @@ notify = ["env", "TERM_HOOK_AGENT=codex", "/ruta/absoluta/tools/hooks/term-hook.
 
 Codex entrega el aviso JSON como primer argumento; el evento `agent-turn-complete` se guarda como `done`. No se modifica la configuración durante la instalación de este hook.
 
-La ayuda local de `agy --help` (CLI 1.5.15) no expone un callback `hooks`/`notify`; no hay instalación automática verificada para agy y su estado queda **sin medir**. El script acepta `TERM_HOOK_AGENT=agy` si un callback compatible está disponible.
+Para Agy CLI, añade una entrada con nombre propio al `hooks.json` del customization root que carga el CLI (la documentación usa `.agents/hooks.json` como ejemplo). Repite el handler para los eventos que aparecen aquí:
+
+```json
+{"term-state":{"SessionStart":[{"type":"command","command":"TERM_HOOK_AGENT=agy /ruta/absoluta/tools/hooks/term-hook.sh"}],"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"TERM_HOOK_AGENT=agy /ruta/absoluta/tools/hooks/term-hook.sh"}]}],"PostToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"TERM_HOOK_AGENT=agy /ruta/absoluta/tools/hooks/term-hook.sh"}]}],"PreInvocation":[{"type":"command","command":"TERM_HOOK_AGENT=agy /ruta/absoluta/tools/hooks/term-hook.sh"}],"PostInvocation":[{"type":"command","command":"TERM_HOOK_AGENT=agy /ruta/absoluta/tools/hooks/term-hook.sh"}],"Stop":[{"type":"command","command":"TERM_HOOK_AGENT=agy /ruta/absoluta/tools/hooks/term-hook.sh"}]}}
+```
+
+La fuente es la documentación local `agy-customizations/docs/hooks.md`. Agy entrega `hookEventName`, `modelName` y `cwd` en camelCase, y espera un objeto JSON por stdout; el hook devuelve `{}`. `SessionStart`, herramientas e invocaciones activan `working`; `Stop` activa `done` (o `waiting` si `fullyIdle` es falso, `error` si la terminación reporta error). No se usa `SubagentStop` como fin de la sesión. Claude y Codex aceptan sus respectivos payloads en snake_case.
+
+`since` se conserva mientras el estado no cambie. `branch` se calcula desde `cwd` del payload y, si falta, desde el directorio actual. `TERM_PANE` se normaliza quitando ceros iniciales. Eventos vacíos o desconocidos no alteran el estado.
 
 Pruebas sintéticas: `sh tools/hooks/test.sh`. Medida local de latencia: `evidence/codex/hooks-timing.txt`.
