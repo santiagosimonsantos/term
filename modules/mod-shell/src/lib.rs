@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex, Weak};
@@ -40,6 +41,7 @@ struct Shell {
     reader: Option<JoinHandle<()>>,
     spawn: Option<SpawnOptions>,
     pending_input: Vec<u8>,
+    signals: Arc<Mutex<VecDeque<ShellSignal>>>,
     vt: Arc<Mutex<Vt>>,
     waker: term_core::Waker,
     view: Arc<Mutex<ViewState>>,
@@ -54,6 +56,11 @@ struct Shell {
     damaged: bool,
 }
 
+enum ShellSignal {
+    Title(String),
+    Exited,
+}
+
 impl Module for ShellModule {
     fn name(&self) -> &'static str {
         "shell"
@@ -65,6 +72,7 @@ impl Module for ShellModule {
         reg.command("shell.copy", "Copy the shell selection");
         reg.command("shell.paste", "Paste clipboard text into the shell");
         reg.command("shell.scroll", "Scroll the shell viewport");
+        reg.subscribe("app.sync");
         reg.token("terminal.foreground", None);
         reg.token("terminal.background", None);
         reg.token("terminal.cursor", None);
@@ -184,6 +192,28 @@ impl Component for Shell {
                 Handled::Yes
             }
             Event::Focus(true) => Handled::Yes,
+            Event::Bus(event) if event.name == "app.sync" => {
+                let slot = cx.slot.map(|slot| slot.0);
+                let signals = self
+                    .signals
+                    .lock()
+                    .map(|mut signals| std::mem::take(&mut *signals))
+                    .unwrap_or_default();
+                for signal in signals {
+                    if let Some(slot) = slot {
+                        match signal {
+                            ShellSignal::Title(title) => cx.publish(
+                                "pane.title",
+                                serde_json::json!({ "slot": slot, "title": title }),
+                            ),
+                            ShellSignal::Exited => {
+                                cx.publish("pane.exited", serde_json::json!({ "slot": slot }))
+                            }
+                        }
+                    }
+                }
+                Handled::Yes
+            }
             Event::Bus(_) => Handled::No,
         }
     }
@@ -255,6 +285,7 @@ impl Component for Shell {
 
     fn damaged(&self) -> bool {
         self.damaged
+            || self.signals.lock().is_ok_and(|signals| !signals.is_empty())
             || self.vt.lock().is_ok_and(|vt| vt.damaged())
             || self.view.lock().is_ok_and(|view| view.scroll.is_some())
     }
@@ -283,7 +314,12 @@ impl Shell {
         for bytes in std::mem::take(&mut self.pending_input).chunks(4096) {
             pty.write(bytes).map_err(|error| error.to_string())?;
         }
-        self.reader = Some(start_reader(reader, self.vt.clone(), self.waker.clone()));
+        self.reader = Some(start_reader(
+            reader,
+            self.vt.clone(),
+            self.signals.clone(),
+            self.waker.clone(),
+        ));
         self.pty = Some(pty);
         Ok(())
     }
@@ -563,6 +599,7 @@ fn make_shell(
         reader: None,
         spawn: Some(spawn_options(config)),
         pending_input: Vec::new(),
+        signals: Arc::new(Mutex::new(VecDeque::new())),
         vt,
         waker,
         view: Arc::new(Mutex::new(ViewState::default())),
@@ -581,20 +618,31 @@ fn make_shell(
 fn start_reader(
     mut reader: std::fs::File,
     vt: Arc<Mutex<Vt>>,
+    signals: Arc<Mutex<VecDeque<ShellSignal>>>,
     waker: term_core::Waker,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut bytes = [0u8; 4096];
+        let mut last_title = None;
         loop {
             match reader.read(&mut bytes) {
                 Ok(0) => break,
                 Ok(len) => {
-                    let replies = if let Ok(mut terminal) = vt.lock() {
+                    let (replies, title) = if let Ok(mut terminal) = vt.lock() {
                         terminal.feed(&bytes[..len]);
-                        terminal.take_replies()
+                        (terminal.take_replies(), terminal.title())
                     } else {
-                        Vec::new()
+                        (Vec::new(), None)
                     };
+                    if title != last_title {
+                        if (title.is_some() || last_title.is_some())
+                            && let Ok(mut signals) = signals.lock()
+                        {
+                            signals
+                                .push_back(ShellSignal::Title(title.clone().unwrap_or_default()));
+                        }
+                        last_title = title;
+                    }
                     if !replies.is_empty() && reader.write_all(&replies).is_err() {
                         break;
                     }
@@ -604,6 +652,10 @@ fn start_reader(
                 Err(_) => break,
             }
         }
+        if let Ok(mut signals) = signals.lock() {
+            signals.push_back(ShellSignal::Exited);
+        }
+        waker.wake();
     })
 }
 
@@ -722,7 +774,7 @@ fn palette(theme: &Theme) -> ShellPalette {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
-    use term_core::{MouseEvent, Waker};
+    use term_core::{BusEvent, MouseEvent, SlotId, Waker};
 
     fn options(script: &str) -> serde_json::Value {
         serde_json::json!({
@@ -1117,6 +1169,55 @@ mod tests {
         let mut shell =
             shell("stty raw -echo; printf '\\033[6n'; dd bs=1 count=6 2>/dev/null | cat -v");
         wait_scene(&mut shell, &theme, "^[[1;1R");
+    }
+
+    #[test]
+    fn shell_publishes_osc_title_and_pty_exit() {
+        let theme = Theme::default();
+        let mut shell = shell("printf '\\033]2;pane title\\007'; sleep 0.1");
+        let _ = scene(&mut shell, &theme);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut events = Vec::new();
+        while Instant::now() < deadline {
+            let mut cx = Ctx::new(Some(SlotId(42)), true, Waker::new(|| {}));
+            shell.on_event(
+                &Event::Bus(BusEvent {
+                    name: "app.sync".into(),
+                    payload: serde_json::Value::Null,
+                }),
+                &mut cx,
+            );
+            events.extend(
+                cx.take_effects()
+                    .into_iter()
+                    .filter_map(|effect| match effect {
+                        Effect::Publish(event) => Some(event),
+                        _ => None,
+                    }),
+            );
+            let has_title = events.iter().any(|event| {
+                event.name == "pane.title"
+                    && event.payload["slot"] == 42
+                    && event.payload["title"] == "pane title"
+            });
+            let has_exit = events
+                .iter()
+                .any(|event| event.name == "pane.exited" && event.payload["slot"] == 42);
+            if has_title && has_exit {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(events.iter().any(|event| {
+            event.name == "pane.title"
+                && event.payload["slot"] == 42
+                && event.payload["title"] == "pane title"
+        }));
+        assert!(
+            events
+                .iter()
+                .any(|event| { event.name == "pane.exited" && event.payload["slot"] == 42 })
+        );
     }
 
     #[test]
