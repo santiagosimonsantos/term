@@ -25,8 +25,6 @@ struct Pane {
 
 #[derive(Clone, Copy, Debug)]
 struct PaneLocation {
-    tab: usize,
-    active: bool,
     focused: bool,
     shell: bool,
 }
@@ -81,6 +79,20 @@ impl Module for AgentsModule {
         None
     }
 
+    fn start(&mut self, config: &Value, cx: &mut Ctx) {
+        self.monitor.take();
+        let dir = config
+            .get("state_dir")
+            .and_then(Value::as_str)
+            .map(|dir| PathBuf::from(dir).join("panes"))
+            .or_else(panes_dir);
+        if let Some(dir) = dir {
+            self.monitor = start_monitor(dir, self.shared.clone(), cx.waker());
+        } else {
+            eprintln!("mod-agents: TERM_SOCKET is unset");
+        }
+    }
+
     fn command(&mut self, cmd: &Command, cx: &mut Ctx) -> Result<(), String> {
         match cmd.name.as_str() {
             "agents.next-waiting" => self.next_waiting(cx),
@@ -111,7 +123,7 @@ impl Module for AgentsModule {
 impl AgentsModule {
     fn layout_changed(&mut self, payload: &Value, cx: &mut Ctx) {
         let locations = parse_layout(payload);
-        {
+        let changed = {
             let mut shared = self
                 .shared
                 .lock()
@@ -121,15 +133,17 @@ impl AgentsModule {
             let previous = shared.panes.clone();
             shared.panes.retain(|slot, _| allowed.contains(slot));
             if shared.panes != previous {
-                shared.pending = Some(state_payload(&shared.panes));
+                shared.pending = None;
+                Some(state_payload(&shared.panes))
+            } else {
+                None
             }
+        };
+        if let Some(payload) = changed {
+            cx.publish("agents.state", payload);
         }
-        if self.monitor.is_none() {
-            let Some(dir) = panes_dir() else {
-                eprintln!("mod-agents: TERM_SOCKET is unset");
-                return;
-            };
-            self.monitor = start_monitor(dir, self.shared.clone(), cx.waker());
+        if let Some(monitor) = &self.monitor {
+            let _ = monitor.wake.send(Ok(Event::new(EventKind::Other)));
         }
     }
 
@@ -142,10 +156,6 @@ impl AgentsModule {
             .into_iter()
             .find(|slot| shared.locations.contains_key(slot))
             .ok_or_else(|| "no waiting agents".to_owned())?;
-        let location = shared.locations[&next];
-        if !location.active {
-            cx.run(Command::new("tab.select", vec![location.tab.to_string()]));
-        }
         cx.run(Command::new("pane.focus", vec![next.to_string()]));
         Ok(())
     }
@@ -198,10 +208,12 @@ impl AgentsModule {
         if slots.is_empty() {
             return Err("no shell panes".into());
         }
+        let mut slots = slots;
+        slots.sort_unstable();
         for slot in slots {
             cx.run(Command::new(
                 "shell.send",
-                vec![slot.to_string(), text.clone()],
+                vec!["--submit".into(), slot.to_string(), text.clone()],
             ));
         }
         Ok(())
@@ -276,10 +288,11 @@ fn update_from_dir(dir: &Path, shared: &Arc<Mutex<Shared>>, waker: &term_core::W
             state.panes.clone(),
         )
     };
-    let panes = read_panes(dir, &allowed, &previous);
+    let mut panes = read_panes(dir, &allowed, &previous);
     let mut state = shared
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    panes.retain(|slot, _| state.locations.contains_key(slot));
     if state.panes != panes {
         state.panes = panes;
         state.pending = Some(state_payload(&state.panes));
@@ -377,8 +390,7 @@ fn parse_layout(payload: &Value) -> HashMap<u64, PaneLocation> {
         return HashMap::new();
     };
     let mut locations = HashMap::new();
-    for (index, tab) in tabs.iter().enumerate() {
-        let active = tab.get("active").and_then(Value::as_bool).unwrap_or(false);
+    for tab in tabs {
         let Some(panes) = tab.get("panes").and_then(Value::as_array) else {
             continue;
         };
@@ -396,8 +408,6 @@ fn parse_layout(payload: &Value) -> HashMap<u64, PaneLocation> {
             locations.insert(
                 slot,
                 PaneLocation {
-                    tab: index + 1,
-                    active,
                     focused,
                     shell: kind == "shell",
                 },
@@ -452,10 +462,17 @@ fn add_optional(map: &mut Map<String, Value>, key: &str, value: &Option<String>)
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
     use term_core::{Effect, SlotId, Waker};
 
+    static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
+
     fn tmp() -> PathBuf {
-        let path = std::env::temp_dir().join(format!("term-agents-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "term-agents-{}-{}",
+            std::process::id(),
+            NEXT_TEMP.fetch_add(1, Ordering::SeqCst)
+        ));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         path
@@ -535,6 +552,74 @@ mod tests {
     }
 
     #[test]
+    fn monitor_publishes_changed_state_after_module_sync_and_restarts_cleanly() {
+        let root = tmp();
+        let dir = root.join("panes");
+        fs::create_dir_all(&dir).unwrap();
+        write_pane(&dir, 1, "waiting", "2026-11-23T10:00:00Z");
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let waker = Waker::new(move || {
+            let _ = wake_tx.send(());
+        });
+        let mut module = AgentsModule::default();
+        let config = json!({ "state_dir": root });
+        module.start(&config, &mut Ctx::new(None, false, waker.clone()));
+        module.start(&config, &mut Ctx::new(None, false, waker.clone()));
+        module.on_bus(
+            &BusEvent {
+                name: "layout.changed".into(),
+                payload: layout(),
+            },
+            &mut Ctx::new(None, false, waker),
+        );
+        wake_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        let mut sync = Ctx::new(None, false, Waker::new(|| {}));
+        module.on_bus(
+            &BusEvent {
+                name: "app.sync".into(),
+                payload: Value::Null,
+            },
+            &mut sync,
+        );
+        let effects = sync.take_effects();
+        let [Effect::Publish(event)] = effects.as_slice() else {
+            panic!("expected one state event");
+        };
+        assert_eq!(event.name, "agents.state");
+        assert_eq!(event.payload["waiting"], json!([1]));
+
+        write_pane(&dir, 1, "working", "2026-11-23T10:01:00Z");
+        wake_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let mut sync = Ctx::new(None, false, Waker::new(|| {}));
+        module.on_bus(
+            &BusEvent {
+                name: "app.sync".into(),
+                payload: Value::Null,
+            },
+            &mut sync,
+        );
+        let effects = sync.take_effects();
+        let [Effect::Publish(event)] = effects.as_slice() else {
+            panic!("expected changed state event");
+        };
+        assert_eq!(event.payload["waiting"], json!([]));
+        assert_eq!(event.payload["panes"]["1"]["state"], "working");
+
+        let mut idle = Ctx::new(None, false, Waker::new(|| {}));
+        module.on_bus(
+            &BusEvent {
+                name: "app.sync".into(),
+                payload: Value::Null,
+            },
+            &mut idle,
+        );
+        assert!(idle.take_effects().is_empty());
+        drop(module);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn waiting_queue_sorts_by_since_and_emits_tab_and_focus_commands() {
         let module = AgentsModule::default();
         {
@@ -556,10 +641,7 @@ mod tests {
         module.next_waiting(&mut cx).unwrap();
         assert_eq!(
             cx.take_effects(),
-            vec![
-                Effect::Run(Command::new("tab.select", vec!["2".into()])),
-                Effect::Run(Command::new("pane.focus", vec!["3".into()])),
-            ]
+            vec![Effect::Run(Command::new("pane.focus", vec!["3".into()],))]
         );
     }
 
@@ -581,22 +663,31 @@ mod tests {
             run_reply(&module, &["hello", "there"]),
             vec![Effect::Run(Command::new(
                 "shell.send",
-                vec!["1".into(), "hello there".into()]
+                vec!["--submit".into(), "1".into(), "hello there".into()]
             ))]
         );
         assert_eq!(
             run_reply(&module, &["yes", "3"]),
             vec![Effect::Run(Command::new(
                 "shell.send",
-                vec!["3".into(), "yes".into()]
+                vec!["--submit".into(), "3".into(), "yes".into()]
             ))]
         );
         assert_eq!(
             run_reply(&module, &["run", "all"]),
             vec![
-                Effect::Run(Command::new("shell.send", vec!["1".into(), "run".into()])),
-                Effect::Run(Command::new("shell.send", vec!["2".into(), "run".into()])),
-                Effect::Run(Command::new("shell.send", vec!["3".into(), "run".into()])),
+                Effect::Run(Command::new(
+                    "shell.send",
+                    vec!["--submit".into(), "1".into(), "run".into()],
+                )),
+                Effect::Run(Command::new(
+                    "shell.send",
+                    vec!["--submit".into(), "2".into(), "run".into()],
+                )),
+                Effect::Run(Command::new(
+                    "shell.send",
+                    vec!["--submit".into(), "3".into(), "run".into()],
+                )),
             ]
         );
     }
