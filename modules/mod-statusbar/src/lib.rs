@@ -110,6 +110,15 @@ impl Statusbar {
         }
     }
 
+    fn collect_items(&self, side: &[Segment]) -> Vec<(Segment, String)> {
+        side.iter()
+            .filter_map(|&seg| {
+                let text = self.segment_text(seg);
+                (!text.is_empty()).then_some((seg, text))
+            })
+            .collect()
+    }
+
     fn apply_layout_event(&mut self, payload: &Value) -> bool {
         let Some(tabs) = payload.get("tabs").and_then(Value::as_array) else {
             return false;
@@ -186,22 +195,8 @@ impl Component for Statusbar {
         let inner_x = area.x + pad_x;
         let gap = self.metrics.cell_width * 2.0;
 
-        let left_items: Vec<_> = self
-            .left
-            .iter()
-            .filter_map(|&seg| {
-                let text = self.segment_text(seg);
-                (!text.is_empty()).then_some((seg, text))
-            })
-            .collect();
-        let right_items: Vec<_> = self
-            .right
-            .iter()
-            .filter_map(|&seg| {
-                let text = self.segment_text(seg);
-                (!text.is_empty()).then_some((seg, text))
-            })
-            .collect();
+        let left_items = self.collect_items(&self.left);
+        let right_items = self.collect_items(&self.right);
 
         if left_items.is_empty() && right_items.is_empty() {
             return;
@@ -260,6 +255,40 @@ impl Component for Statusbar {
 
 type FittedSegments = Vec<(Segment, String, f32)>;
 
+fn gap_count(left_len: usize, right_len: usize) -> usize {
+    left_len.saturating_sub(1)
+        + right_len.saturating_sub(1)
+        + usize::from(left_len > 0 && right_len > 0)
+}
+
+fn fit_item(
+    seg: Segment,
+    text: &str,
+    max_w: f32,
+    metrics: TextMetrics,
+) -> Option<(Segment, String, f32)> {
+    let out = truncate_ellipsis(text, max_w, metrics.cell_width);
+    (!out.is_empty()).then(|| {
+        let w = metrics.text_width(&out);
+        (seg, out, w)
+    })
+}
+
+fn side_stats(items: &[(Segment, String)], metrics: TextMetrics) -> (usize, usize, f32) {
+    let mut titles = 0;
+    let mut non_titles = 0;
+    let mut non_title_w = 0.0;
+    for (seg, text) in items {
+        if *seg == Segment::Title {
+            titles += 1;
+        } else {
+            non_titles += 1;
+            non_title_w += metrics.text_width(text);
+        }
+    }
+    (titles, non_titles, non_title_w)
+}
+
 fn fit_segments(
     left: &[(Segment, String)],
     right: &[(Segment, String)],
@@ -267,72 +296,63 @@ fn fit_segments(
     gap: f32,
     metrics: TextMetrics,
 ) -> (FittedSegments, FittedSegments) {
-    let internal_gaps = left.len().saturating_sub(1) + right.len().saturating_sub(1);
-    let between_gap = usize::from(!left.is_empty() && !right.is_empty());
-    let total_gaps_w = gap * (internal_gaps + between_gap) as f32;
-    let avail_text_w = (inner_w - total_gaps_w).max(0.0);
+    let (left_t, left_nt, left_nt_w) = side_stats(left, metrics);
+    let (right_t, right_nt, right_nt_w) = side_stats(right, metrics);
+    let title_count = left_t + right_t;
+    let non_title_w = left_nt_w + right_nt_w;
 
-    let mut non_title_w = 0.0;
-    let mut title_count = 0usize;
-    for (seg, text) in left.iter().chain(right.iter()) {
-        if *seg == Segment::Title {
-            title_count += 1;
-        } else {
-            non_title_w += metrics.text_width(text);
-        }
+    let avail_with_title = inner_w - gap * gap_count(left.len(), right.len()) as f32;
+    if title_count > 0 && non_title_w + title_count as f32 * metrics.cell_width <= avail_with_title
+    {
+        let title_budget = (avail_with_title - non_title_w) / title_count as f32;
+        let fit_side = |items: &[(Segment, String)]| -> FittedSegments {
+            items
+                .iter()
+                .filter_map(|(seg, text)| {
+                    let max_w = if *seg == Segment::Title {
+                        title_budget
+                    } else {
+                        inner_w
+                    };
+                    fit_item(*seg, text, max_w, metrics)
+                })
+                .collect()
+        };
+        return (fit_side(left), fit_side(right));
     }
 
-    if non_title_w <= avail_text_w {
-        let title_budget = if title_count > 0 {
-            (avail_text_w - non_title_w) / title_count as f32
-        } else {
-            0.0
-        };
-        let fit_one = |&(seg, ref text): &(Segment, String)| -> Option<(Segment, String, f32)> {
-            let out = if seg == Segment::Title {
-                truncate_ellipsis(text, title_budget, metrics.cell_width)
-            } else {
-                text.clone()
-            };
-            (!out.is_empty()).then(|| {
-                let w = metrics.text_width(&out);
-                (seg, out, w)
-            })
-        };
-        return (
-            left.iter().filter_map(fit_one).collect(),
-            right.iter().filter_map(fit_one).collect(),
-        );
-    }
-
+    let nt_gaps = gap * gap_count(left_nt, right_nt) as f32;
     let mut budget = inner_w;
     let mut first = true;
-    let mut push_non_title = |items: &[(Segment, String)]| -> FittedSegments {
+    let nt_all_fit = non_title_w + nt_gaps <= inner_w;
+    let mut fit_nt = |items: &[(Segment, String)]| -> FittedSegments {
         let mut out = Vec::new();
         for (seg, text) in items {
             if *seg == Segment::Title {
                 continue;
             }
-            let need_gap = if first { 0.0 } else { gap };
-            if budget <= need_gap {
-                break;
+            let max_w = if nt_all_fit {
+                inner_w
+            } else {
+                let need_gap = if first { 0.0 } else { gap };
+                if budget <= need_gap {
+                    break;
+                }
+                budget - need_gap
+            };
+            if let Some(fitted) = fit_item(*seg, text, max_w, metrics) {
+                if !nt_all_fit {
+                    let need_gap = if first { 0.0 } else { gap };
+                    budget = (budget - need_gap - fitted.2).max(0.0);
+                    first = false;
+                }
+                out.push(fitted);
             }
-            let max_w = budget - need_gap;
-            let fitted = truncate_ellipsis(text, max_w, metrics.cell_width);
-            if fitted.is_empty() {
-                continue;
-            }
-            let w = metrics.text_width(&fitted);
-            budget = (budget - need_gap - w).max(0.0);
-            first = false;
-            out.push((*seg, fitted, w));
         }
         out
     };
 
-    let l = push_non_title(left);
-    let r = push_non_title(right);
-    (l, r)
+    (fit_nt(left), fit_nt(right))
 }
 
 fn segment_style(seg: Segment, size: f32, theme: &Theme) -> TextStyle {
@@ -537,9 +557,11 @@ mod tests {
         assert!(title_right + 16.0 <= texts[1].0);
 
         scene.clear();
-        bar.draw(Rect::new(0.0, 0.0, 100.0, 24.0), &mut scene, &theme);
-        let tiny_labels: Vec<String> = text_prims(&scene).into_iter().map(|(_, t, _)| t).collect();
-        assert_eq!(tiny_labels, ["2/5", "12:34"]);
+        bar.draw(Rect::new(0.0, 0.0, 96.0, 24.0), &mut scene, &theme);
+        let tiny = text_prims(&scene);
+        assert_eq!(tiny.len(), 2);
+        assert_eq!((tiny[0].0, tiny[0].1.as_str()), (8.0, "2/5"));
+        assert_eq!((tiny[1].0, tiny[1].1.as_str()), (48.0, "12:34"));
     }
 
     #[test]
