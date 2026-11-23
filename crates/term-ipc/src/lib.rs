@@ -21,7 +21,6 @@ use signal_hook::iterator::{Handle as SignalHandle, Signals};
 use term_core::{Command, CommandSpec, Waker};
 
 pub const SOCKET_ENV: &str = "TERM_SOCKET";
-pub type CommandList = Vec<(String, String)>;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
@@ -289,7 +288,7 @@ pub fn default_state_dir() -> Option<PathBuf> {
 pub fn resolve_client(
     socket: Option<&Path>,
     dir: &Path,
-) -> Result<(Client, Option<CommandList>), String> {
+) -> Result<(Client, Option<Vec<(String, String)>>), String> {
     let path = socket.map(Path::to_owned).or_else(|| {
         std::env::var_os(SOCKET_ENV)
             .filter(|p| !p.is_empty())
@@ -299,7 +298,7 @@ pub fn resolve_client(
         let client = Client::connect(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         return Ok((client, None));
     }
-    let mut live: Vec<(PathBuf, Client, CommandList)> = sys::candidate_sockets(dir)
+    let mut live: Vec<(PathBuf, Client, Vec<(String, String)>)> = sys::candidate_sockets(dir)
         .into_iter()
         .filter_map(|path| {
             let mut client = Client::connect(&path).ok()?;
