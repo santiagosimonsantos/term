@@ -496,10 +496,9 @@ fn ingest_claude_line(state: &mut FileState, value: &Value, fallback_ts: i64, tz
         .get("id")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
+        && !state.seen_ids.insert(id.to_owned())
     {
-        if !state.seen_ids.insert(id.to_owned()) {
-            return;
-        }
+        return;
     }
     let input = usage
         .get("input_tokens")

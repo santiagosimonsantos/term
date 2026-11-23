@@ -17,10 +17,9 @@ impl Tz {
     pub(crate) fn system() -> Self {
         if let Ok(tz) = std::env::var("TZ")
             && !tz.is_empty()
+            && let Some(parsed) = Self::from_env(&tz)
         {
-            if let Some(parsed) = Self::from_env(&tz) {
-                return parsed;
-            }
+            return parsed;
         }
         if let Some(parsed) = Self::from_file(Path::new("/etc/localtime")) {
             return parsed;
@@ -138,12 +137,12 @@ pub(crate) fn parse_iso8601(s: &str) -> Option<i64> {
     {
         return None;
     }
-    let year = parse_digits(&b[0..4])? as i64;
-    let month = parse_digits(&b[5..7])? as u32;
-    let day = parse_digits(&b[8..10])? as u32;
-    let hour = parse_digits(&b[11..13])? as i64;
-    let min = parse_digits(&b[14..16])? as i64;
-    let sec = parse_digits(&b[17..19])? as i64;
+    let year = i64::from(parse_digits(&b[0..4])?);
+    let month = parse_digits(&b[5..7])?;
+    let day = parse_digits(&b[8..10])?;
+    let hour = i64::from(parse_digits(&b[11..13])?);
+    let min = i64::from(parse_digits(&b[14..16])?);
+    let sec = i64::from(parse_digits(&b[17..19])?);
     if hour > 23 || min > 59 || sec > 60 {
         return None;
     }
@@ -158,9 +157,7 @@ pub(crate) fn parse_iso8601(s: &str) -> Option<i64> {
             return None;
         }
     }
-    let tz_offset: i64 = if i == b.len() {
-        0
-    } else if matches!(b[i], b'Z' | b'z') && i + 1 == b.len() {
+    let tz_offset: i64 = if i == b.len() || (matches!(b[i], b'Z' | b'z') && i + 1 == b.len()) {
         0
     } else if matches!(b[i], b'+' | b'-') {
         let sign: i64 = if b[i] == b'+' { 1 } else { -1 };
