@@ -570,13 +570,13 @@ fn tab_new_merges_instance_config_without_changing_module_defaults() {
     fs::create_dir_all(&dir).unwrap();
     let output = dir.join("child.txt");
     let script = format!(
-        "printf '%s|%s' \"$PWD\" \"$X\" > '{}'; sleep 0.1",
+        "printf '%s|%s' \"$PWD\" \"${{X-unset}}\" > '{}'; sleep 0.1",
         output.display()
     );
     let global_shell = serde_json::json!({
         "program": "sh",
         "args": ["-c", script],
-        "env": {"GLOBAL": "unchanged"}
+        "env": {"GLOBAL": "unchanged", "X": "unset"}
     });
     let shared = Shared::default();
     let mut loaded = Loaded::default();
@@ -603,8 +603,17 @@ fn tab_new_merges_instance_config_without_changing_module_defaults() {
     );
     app.start();
 
-    let invalid = Command::new("tab.new", vec!["shell".into(), "{".into()]);
-    assert!(app.run(invalid).is_err());
+    for invalid_json in ["{", "[]", "42"] {
+        let invalid = Command::new("tab.new", vec!["shell".into(), invalid_json.to_owned()]);
+        assert!(app.run(invalid).is_err());
+        assert_eq!(app.tab_count(), 1);
+    }
+    let missing = dir.join("missing");
+    let invalid_cwd = serde_json::json!({"cwd": missing}).to_string();
+    assert!(
+        app.run(Command::new("tab.new", vec!["shell".into(), invalid_cwd]))
+            .is_err()
+    );
     assert_eq!(app.tab_count(), 1);
 
     let override_json = serde_json::json!({
@@ -626,6 +635,22 @@ fn tab_new_merges_instance_config_without_changing_module_defaults() {
     }
     let result = fs::read_to_string(&output).expect("PTY child did not write its cwd and env");
     assert_eq!(result, format!("{}|1", dir.display()));
+    assert_eq!(app.config().module("shell"), &global_shell);
+
+    fs::remove_file(&output).unwrap();
+    app.run(Command::new("tab.new", vec!["shell".into()]))
+        .unwrap();
+    assert_eq!(app.tab_count(), 3);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !output.exists() && Instant::now() < deadline {
+        app.frame(SIZE);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let result = fs::read_to_string(&output).expect("default shell did not start");
+    assert_eq!(
+        result,
+        format!("{}|unset", std::env::current_dir().unwrap().display())
+    );
     assert_eq!(app.config().module("shell"), &global_shell);
     drop(app);
     fs::remove_dir_all(dir).unwrap();
