@@ -579,3 +579,99 @@ fn agents_state_omits_missing_fields_truncates_long_labels_and_skips_no_op_damag
     send_agents(comp.as_mut(), agents_payload);
     assert!(!comp.damaged());
 }
+
+#[test]
+fn agents_state_follows_waiting_order_against_since_and_discards_out_of_range_context_pct() {
+    let (mut comp, _, theme) = setup();
+    let area = Rect::new(0.0, 0.0, 260.0, 520.0);
+    send_layout(
+        comp.as_mut(),
+        json!({
+            "tabs": [
+                {
+                    "active": true,
+                    "title": "work",
+                    "panes": [
+                        { "slot": 1, "kind": "shell", "title": "zsh", "focused": true },
+                        { "slot": 2, "kind": "shell", "title": "codex", "focused": false },
+                        { "slot": 3, "kind": "shell", "title": "agy", "focused": false },
+                        { "slot": 4, "kind": "shell", "title": "claude", "focused": false }
+                    ]
+                }
+            ],
+            "zones": []
+        }),
+    );
+    send_agents(
+        comp.as_mut(),
+        json!({
+            "panes": {
+                "1": { "agent": "claude", "context_pct": 150, "state": "working", "since": 100 },
+                "2": { "agent": "codex", "context_pct": 0, "state": "waiting", "since": 200 },
+                "3": { "agent": "agy", "context_pct": -5, "state": "done", "since": 300 },
+                "4": { "agent": "claude", "account": "work", "context_pct": 100, "state": "waiting", "since": 150 },
+                "5": { "agent": "codex", "state": "waiting", "since": 50 }
+            },
+            "waiting": [5, 2, 4, 2]
+        }),
+    );
+
+    let mut scene = Scene::default();
+    comp.draw(area, &mut scene, &theme);
+
+    let texts: Vec<&str> = scene
+        .prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.contains(&"Waiting (2)"));
+    assert!(!texts.contains(&"150%"));
+    assert!(!texts.contains(&"-5%"));
+    assert!(texts.contains(&"0%"));
+    assert!(texts.contains(&"100%"));
+
+    let y_of = |needle: &str| {
+        scene
+            .prims
+            .iter()
+            .find_map(|p| match p {
+                Prim::Text { pos, text, .. } if text == needle => Some(pos.y),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing text {needle:?}"))
+    };
+    assert!(y_of("codex") < y_of("claude · work"));
+
+    let track_color = theme.color("widget.bar.track");
+    let waiting_color = theme.color("agents.state.waiting");
+    let tracks: Vec<Rect> = scene
+        .prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Rect { rect, fill, .. }
+                if (rect.h - 3.0).abs() < 0.01 && *fill == track_color =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    let fills: Vec<Rect> = scene
+        .prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Rect { rect, fill, .. }
+                if (rect.h - 3.0).abs() < 0.01 && *fill == waiting_color =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tracks.len(), 2);
+    assert_eq!(fills.len(), 1);
+    assert!((fills[0].w - tracks[1].w).abs() < 0.01);
+}

@@ -118,7 +118,6 @@ impl AgentState {
 #[derive(Clone, Debug, PartialEq)]
 struct PaneAgent {
     state: AgentState,
-    since: u64,
     agent: Option<String>,
     account: Option<String>,
     model: Option<String>,
@@ -175,38 +174,13 @@ impl Sidebar {
     }
 
     fn build_rows(&self) -> Vec<SidebarRow<'_>> {
-        let mut waiting_slots = Vec::new();
-        let mut waiting_set = HashSet::new();
-        for &slot in &self.agents.waiting {
-            if let Some(agent) = self.agents.panes.get(&slot)
-                && agent.state == AgentState::Waiting
-                && waiting_set.insert(slot)
-            {
-                waiting_slots.push(slot);
-            }
-        }
-        let mut extra_waiting: Vec<(u64, u64)> = self
-            .agents
-            .panes
-            .iter()
-            .filter(|(slot, agent)| {
-                agent.state == AgentState::Waiting && !waiting_set.contains(slot)
-            })
-            .map(|(slot, agent)| (agent.since, *slot))
-            .collect();
-        extra_waiting.sort();
-        for (_, slot) in extra_waiting {
-            if waiting_set.insert(slot) {
-                waiting_slots.push(slot);
-            }
-        }
-
         let mut rows = Vec::new();
         let mut emitted_waiting = HashSet::new();
         let mut waiting_rows = Vec::new();
-        for slot in waiting_slots {
+        for &slot in &self.agents.waiting {
             if let Some((tab_idx, tab, pane)) = self.find_pane(slot)
                 && let Some(agent) = self.agents.panes.get(&slot)
+                && agent.state == AgentState::Waiting
                 && emitted_waiting.insert(slot)
             {
                 waiting_rows.push(SidebarRow::AgentPane {
@@ -730,7 +704,7 @@ fn draw_agent_row(
                 Rect::new(row_rect.x + pad_x, y, content_w, 3.0),
                 theme.color("widget.bar.track"),
             );
-            let fill_w = content_w * (pct.clamp(0.0, 100.0) / 100.0);
+            let fill_w = content_w * (pct / 100.0);
             if fill_w > 0.0 {
                 scene.rect(Rect::new(row_rect.x + pad_x, y, fill_w, 3.0), state_color);
             }
@@ -779,7 +753,6 @@ fn parse_agents(payload: &Value) -> AgentsState {
             else {
                 continue;
             };
-            let since = value.get("since").and_then(Value::as_u64).unwrap_or(0);
             let context_pct = value
                 .get("context_pct")
                 .and_then(Value::as_f64)
@@ -789,7 +762,6 @@ fn parse_agents(payload: &Value) -> AgentsState {
                 slot,
                 PaneAgent {
                     state,
-                    since,
                     agent: non_empty_text(value, "agent"),
                     account: non_empty_text(value, "account"),
                     model: non_empty_text(value, "model"),
