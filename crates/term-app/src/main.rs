@@ -100,6 +100,14 @@ impl PlatformApp for Gui {
     }
 
     fn on_wake(&mut self, ctx: &mut WindowContext<'_>) {
+        if self
+            ._server
+            .as_ref()
+            .is_some_and(Server::shutdown_requested)
+        {
+            ctx.exit();
+            return;
+        }
         if self.config_dirty.swap(false, Ordering::SeqCst) {
             let old = self.app.config().window.clone();
             self.app.reload_config();
