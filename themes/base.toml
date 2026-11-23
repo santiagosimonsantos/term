@@ -29,3 +29,12 @@ over = "#cc4444"
 
 [agents]
 state = { working = "#4477cc", waiting = "#cc9933", error = "#cc4444", done = "#44aa44" }
+
+[chart]
+input  = "#5a5f6b"
+output = "#4c9aff"
+
+[provider]
+anthropic = "#c87158"
+openai    = "#3bb273"
+google    = "#5a8dee"
