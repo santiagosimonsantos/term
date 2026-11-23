@@ -23,12 +23,16 @@ impl Module for StatusbarModule {
     fn register(&mut self, reg: &mut ModuleRegistry<'_>) {
         reg.component("statusbar");
         reg.subscribe("layout.changed");
+        reg.subscribe("usage.changed");
         reg.subscribe("app.sync");
         reg.token("statusbar.bg", Some("ui.statusbar.bg"));
         reg.token("ui.statusbar.bg", Some("ui.bg"));
         reg.token("statusbar.fg", Some("ui.statusbar.fg"));
         reg.token("ui.statusbar.fg", Some("ui.fg"));
         reg.token("statusbar.accent", Some("ui.accent"));
+        reg.token("usage.ok", Some("statusbar.fg"));
+        reg.token("usage.warn", Some("statusbar.accent"));
+        reg.token("usage.over", Some("statusbar.accent"));
     }
 
     fn create(&mut self, kind: &str, config: &Value, cx: &mut Ctx) -> Option<Box<dyn Component>> {
@@ -48,6 +52,29 @@ enum Segment {
     Title,
     Tabs,
     Clock,
+    Usage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UsageLevel {
+    NoData,
+    Ok,
+    Warn,
+    Over,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ItemKind {
+    Title,
+    Tabs,
+    Clock,
+    Usage(UsageLevel),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UsageEntry {
+    text: String,
+    level: UsageLevel,
 }
 
 struct StatusbarConfig {
@@ -65,6 +92,7 @@ struct Statusbar {
     tab_active: Option<usize>,
     tab_total: usize,
     clock_text: String,
+    usage: Vec<UsageEntry>,
     clock: Option<ClockHandle>,
     damaged: bool,
 }
@@ -89,6 +117,7 @@ impl Statusbar {
             tab_active: None,
             tab_total: 0,
             clock_text,
+            usage: Vec::new(),
             clock,
             damaged: true,
         }
@@ -102,21 +131,75 @@ impl Statusbar {
         format!("{active}/{}", self.tab_total)
     }
 
-    fn segment_text(&self, seg: Segment) -> String {
-        match seg {
-            Segment::Title => self.title.clone(),
-            Segment::Tabs => self.tabs_text(),
-            Segment::Clock => self.clock_text.clone(),
+    fn collect_items(&self, side: &[Segment]) -> Vec<(ItemKind, String)> {
+        let mut out = Vec::new();
+        for &seg in side {
+            match seg {
+                Segment::Title if !self.title.is_empty() => {
+                    out.push((ItemKind::Title, self.title.clone()));
+                }
+                Segment::Tabs => {
+                    let text = self.tabs_text();
+                    if !text.is_empty() {
+                        out.push((ItemKind::Tabs, text));
+                    }
+                }
+                Segment::Clock if !self.clock_text.is_empty() => {
+                    out.push((ItemKind::Clock, self.clock_text.clone()));
+                }
+                Segment::Usage => {
+                    for entry in &self.usage {
+                        out.push((ItemKind::Usage(entry.level), entry.text.clone()));
+                    }
+                }
+                _ => {}
+            }
         }
+        out
     }
 
-    fn collect_items(&self, side: &[Segment]) -> Vec<(Segment, String)> {
-        side.iter()
-            .filter_map(|&seg| {
-                let text = self.segment_text(seg);
-                (!text.is_empty()).then_some((seg, text))
+    fn apply_usage_event(&mut self, payload: &Value) -> bool {
+        let Some(map) = payload.as_object() else {
+            return false;
+        };
+        let parsed: Vec<UsageEntry> = map
+            .iter()
+            .filter_map(|(name, val)| {
+                if val.is_null() {
+                    return Some(UsageEntry {
+                        text: format!("{name} sin datos"),
+                        level: UsageLevel::NoData,
+                    });
+                }
+                let h5 = val
+                    .get("h5")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite())?;
+                let d7 = val
+                    .get("d7")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite())?;
+                let level = match val.get("level").and_then(Value::as_str) {
+                    Some("over") => UsageLevel::Over,
+                    Some("warn") => UsageLevel::Warn,
+                    _ => UsageLevel::Ok,
+                };
+                Some(UsageEntry {
+                    text: format!(
+                        "{name} {} % · 7d {} %",
+                        h5.round() as i64,
+                        d7.round() as i64
+                    ),
+                    level,
+                })
             })
-            .collect()
+            .collect();
+        if parsed != self.usage {
+            self.usage = parsed;
+            self.damaged = true;
+            return true;
+        }
+        false
     }
 
     fn apply_layout_event(&mut self, payload: &Value) -> bool {
@@ -162,6 +245,14 @@ impl Component for Statusbar {
         match name.as_str() {
             "layout.changed" => {
                 if self.apply_layout_event(payload)
+                    && let Some(slot) = cx.slot
+                {
+                    cx.effect(Effect::Damage(slot));
+                }
+                Handled::Yes
+            }
+            "usage.changed" => {
+                if self.apply_usage_event(payload)
                     && let Some(slot) = cx.slot
                 {
                     cx.effect(Effect::Damage(slot));
@@ -253,7 +344,7 @@ impl Component for Statusbar {
     }
 }
 
-type FittedSegments = Vec<(Segment, String, f32)>;
+type FittedSegments = Vec<(ItemKind, String, f32)>;
 
 fn gap_count(left_len: usize, right_len: usize) -> usize {
     left_len.saturating_sub(1)
@@ -262,24 +353,24 @@ fn gap_count(left_len: usize, right_len: usize) -> usize {
 }
 
 fn fit_item(
-    seg: Segment,
+    kind: ItemKind,
     text: &str,
     max_w: f32,
     metrics: TextMetrics,
-) -> Option<(Segment, String, f32)> {
+) -> Option<(ItemKind, String, f32)> {
     let out = truncate_ellipsis(text, max_w, metrics.cell_width);
     (!out.is_empty()).then(|| {
         let w = metrics.text_width(&out);
-        (seg, out, w)
+        (kind, out, w)
     })
 }
 
-fn side_stats(items: &[(Segment, String)], metrics: TextMetrics) -> (usize, usize, f32) {
+fn side_stats(items: &[(ItemKind, String)], metrics: TextMetrics) -> (usize, usize, f32) {
     let mut titles = 0;
     let mut non_titles = 0;
     let mut non_title_w = 0.0;
-    for (seg, text) in items {
-        if *seg == Segment::Title {
+    for (kind, text) in items {
+        if *kind == ItemKind::Title {
             titles += 1;
         } else {
             non_titles += 1;
@@ -290,8 +381,8 @@ fn side_stats(items: &[(Segment, String)], metrics: TextMetrics) -> (usize, usiz
 }
 
 fn fit_segments(
-    left: &[(Segment, String)],
-    right: &[(Segment, String)],
+    left: &[(ItemKind, String)],
+    right: &[(ItemKind, String)],
     inner_w: f32,
     gap: f32,
     metrics: TextMetrics,
@@ -305,16 +396,16 @@ fn fit_segments(
     if title_count > 0 && non_title_w + title_count as f32 * metrics.cell_width <= avail_with_title
     {
         let title_budget = (avail_with_title - non_title_w) / title_count as f32;
-        let fit_side = |items: &[(Segment, String)]| -> FittedSegments {
+        let fit_side = |items: &[(ItemKind, String)]| -> FittedSegments {
             items
                 .iter()
-                .filter_map(|(seg, text)| {
-                    let max_w = if *seg == Segment::Title {
+                .filter_map(|(kind, text)| {
+                    let max_w = if *kind == ItemKind::Title {
                         title_budget
                     } else {
                         inner_w
                     };
-                    fit_item(*seg, text, max_w, metrics)
+                    fit_item(*kind, text, max_w, metrics)
                 })
                 .collect()
         };
@@ -325,41 +416,183 @@ fn fit_segments(
     let mut budget = inner_w;
     let mut first = true;
     let nt_all_fit = non_title_w + nt_gaps <= inner_w;
-    let mut fit_nt = |items: &[(Segment, String)]| -> FittedSegments {
-        let mut out = Vec::new();
-        for (seg, text) in items {
-            if *seg == Segment::Title {
-                continue;
-            }
-            let max_w = if nt_all_fit {
-                inner_w
-            } else {
-                let need_gap = if first { 0.0 } else { gap };
-                if budget <= need_gap {
-                    break;
+    let mut fit_nt =
+        |items: &[(ItemKind, String)], trailing: &[(ItemKind, String)]| -> FittedSegments {
+            let mut out = Vec::new();
+            let mut i = 0;
+            while i < items.len() {
+                let (kind, text) = &items[i];
+                if *kind == ItemKind::Title {
+                    i += 1;
+                    continue;
                 }
-                budget - need_gap
-            };
-            if let Some(fitted) = fit_item(*seg, text, max_w, metrics) {
-                if !nt_all_fit {
+                if matches!(kind, ItemKind::Usage(_)) {
+                    let mut j = i + 1;
+                    while j < items.len() && matches!(items[j].0, ItemKind::Usage(_)) {
+                        j += 1;
+                    }
                     let need_gap = if first { 0.0 } else { gap };
-                    budget = (budget - need_gap - fitted.2).max(0.0);
-                    first = false;
+                    let avail = (budget - need_gap).max(0.0);
+                    if avail < metrics.cell_width {
+                        break;
+                    }
+                    let block_budget = if nt_all_fit {
+                        avail
+                    } else {
+                        let later_w = other_items_width(&items[j..], gap, metrics)
+                            + other_items_width(trailing, gap, metrics);
+                        let reserve = if avail >= later_w + metrics.cell_width {
+                            later_w
+                        } else {
+                            0.0
+                        };
+                        avail - reserve
+                    };
+                    let fitted_block = fit_usage_block(&items[i..j], block_budget, gap, metrics);
+                    if !fitted_block.is_empty() {
+                        let block_w = fitted_block.iter().map(|(_, _, w)| *w).sum::<f32>()
+                            + gap * fitted_block.len().saturating_sub(1) as f32;
+                        budget = (budget - need_gap - block_w).max(0.0);
+                        first = false;
+                        out.extend(fitted_block);
+                    }
+                    i = j;
+                    continue;
                 }
-                out.push(fitted);
+                let max_w = if nt_all_fit {
+                    inner_w
+                } else {
+                    let need_gap = if first { 0.0 } else { gap };
+                    if budget <= need_gap {
+                        break;
+                    }
+                    budget - need_gap
+                };
+                if let Some(fitted) = fit_item(*kind, text, max_w, metrics) {
+                    if !nt_all_fit {
+                        let need_gap = if first { 0.0 } else { gap };
+                        budget = (budget - need_gap - fitted.2).max(0.0);
+                        first = false;
+                    }
+                    out.push(fitted);
+                }
+                i += 1;
             }
-        }
-        out
-    };
+            out
+        };
 
-    (fit_nt(left), fit_nt(right))
+    (fit_nt(left, right), fit_nt(right, &[]))
 }
 
-fn segment_style(seg: Segment, size: f32, theme: &Theme) -> TextStyle {
-    let (weight, color) = match seg {
-        Segment::Title => (Weight::Regular, theme.color("statusbar.fg")),
-        Segment::Tabs => (Weight::Medium, theme.color("statusbar.accent")),
-        Segment::Clock => (Weight::Medium, theme.color("statusbar.fg")),
+fn other_items_width(items: &[(ItemKind, String)], gap: f32, metrics: TextMetrics) -> f32 {
+    items
+        .iter()
+        .filter(|(kind, _)| *kind != ItemKind::Title && !matches!(kind, ItemKind::Usage(_)))
+        .map(|(_, text)| gap + metrics.text_width(text))
+        .sum()
+}
+
+fn usage_severity(level: UsageLevel) -> u8 {
+    match level {
+        UsageLevel::NoData => 0,
+        UsageLevel::Ok => 1,
+        UsageLevel::Warn => 2,
+        UsageLevel::Over => 3,
+    }
+}
+
+fn worst_usage_level(items: &[(ItemKind, String)]) -> UsageLevel {
+    items
+        .iter()
+        .filter_map(|(kind, _)| match kind {
+            ItemKind::Usage(level) => Some(*level),
+            _ => None,
+        })
+        .max_by_key(|level| usage_severity(*level))
+        .unwrap_or(UsageLevel::NoData)
+}
+
+fn fit_usage_block(
+    items: &[(ItemKind, String)],
+    max_w: f32,
+    gap: f32,
+    metrics: TextMetrics,
+) -> FittedSegments {
+    if items.is_empty() || max_w < metrics.cell_width {
+        return Vec::new();
+    }
+    let full_w: f32 = items
+        .iter()
+        .map(|(_, text)| metrics.text_width(text))
+        .sum::<f32>()
+        + gap * (items.len() - 1) as f32;
+    if full_w <= max_w {
+        return items
+            .iter()
+            .map(|(kind, text)| (*kind, text.clone(), metrics.text_width(text)))
+            .collect();
+    }
+    if items.len() == 1 {
+        return fit_item(items[0].0, &items[0].1, max_w, metrics)
+            .into_iter()
+            .collect();
+    }
+    for visible in (1..items.len()).rev() {
+        let hidden = items.len() - visible;
+        let suffix = format!("+{hidden}");
+        let suffix_w = metrics.text_width(&suffix);
+        let prefix_w: f32 = items[..visible]
+            .iter()
+            .map(|(_, text)| metrics.text_width(text))
+            .sum::<f32>()
+            + gap * visible as f32;
+        if prefix_w + suffix_w <= max_w {
+            let mut out: FittedSegments = items[..visible]
+                .iter()
+                .map(|(kind, text)| (*kind, text.clone(), metrics.text_width(text)))
+                .collect();
+            out.push((
+                ItemKind::Usage(worst_usage_level(&items[visible..])),
+                suffix,
+                suffix_w,
+            ));
+            return out;
+        }
+    }
+    let suffix = format!("+{}", items.len() - 1);
+    let suffix_w = metrics.text_width(&suffix);
+    let first_budget = max_w - gap - suffix_w;
+    if first_budget >= metrics.cell_width
+        && let Some(first_fitted) = fit_item(items[0].0, &items[0].1, first_budget, metrics)
+    {
+        return vec![
+            first_fitted,
+            (
+                ItemKind::Usage(worst_usage_level(&items[1..])),
+                suffix,
+                suffix_w,
+            ),
+        ];
+    }
+    fit_item(
+        ItemKind::Usage(worst_usage_level(items)),
+        &format!("+{}", items.len()),
+        max_w,
+        metrics,
+    )
+    .into_iter()
+    .collect()
+}
+
+fn segment_style(kind: ItemKind, size: f32, theme: &Theme) -> TextStyle {
+    let (weight, color) = match kind {
+        ItemKind::Title => (Weight::Regular, theme.color("statusbar.fg")),
+        ItemKind::Tabs => (Weight::Medium, theme.color("statusbar.accent")),
+        ItemKind::Clock => (Weight::Medium, theme.color("statusbar.fg")),
+        ItemKind::Usage(UsageLevel::NoData) => (Weight::Regular, theme.color("statusbar.fg")),
+        ItemKind::Usage(UsageLevel::Ok) => (Weight::Medium, theme.color("usage.ok")),
+        ItemKind::Usage(UsageLevel::Warn) => (Weight::Medium, theme.color("usage.warn")),
+        ItemKind::Usage(UsageLevel::Over) => (Weight::Bold, theme.color("usage.over")),
     };
     TextStyle {
         family: None,
@@ -389,7 +622,10 @@ fn parse_config(config: &Value) -> StatusbarConfig {
     let has_left = config.get("left").is_some();
     let has_right = config.get("right").is_some();
     let (left, right) = if !has_left && !has_right {
-        (vec![Segment::Title], vec![Segment::Tabs, Segment::Clock])
+        (
+            vec![Segment::Title],
+            vec![Segment::Usage, Segment::Tabs, Segment::Clock],
+        )
     } else {
         (
             parse_side(config.get("left"), "left", &mut warnings),
@@ -419,6 +655,7 @@ fn parse_side(val: Option<&Value>, side: &str, warnings: &mut Vec<String>) -> Ve
             Some("title") => out.push(Segment::Title),
             Some("tabs") => out.push(Segment::Tabs),
             Some("clock") => out.push(Segment::Clock),
+            Some("usage") => out.push(Segment::Usage),
             Some(other) => warnings.push(format!("unknown segment {other:?} ignored")),
             None => warnings.push(format!("non-string segment in {side} ignored")),
         }
@@ -694,5 +931,145 @@ mod tests {
         assert!(bar.damaged());
         assert_eq!(bar.clock_text, next);
         assert!(cx.take_effects().contains(&Effect::Damage(SlotId(4))));
+    }
+
+    #[test]
+    fn usage_segment_formats_accounts_no_data_and_level_tokens() {
+        let mut reg = Registry::default();
+        StatusbarModule.register(&mut reg.for_module(0, "statusbar"));
+        assert!(reg.subscribers("usage.changed").any(|m| m == 0));
+
+        let theme = Theme::new(
+            HashMap::from([
+                (
+                    "ui.bg".into(),
+                    ThemeValue::Color(Color::from_hex("#101012").unwrap()),
+                ),
+                (
+                    "ui.fg".into(),
+                    ThemeValue::Color(Color::from_hex("#cccccc").unwrap()),
+                ),
+                (
+                    "ui.accent".into(),
+                    ThemeValue::Color(Color::from_hex("#7799cc").unwrap()),
+                ),
+                (
+                    "usage.ok".into(),
+                    ThemeValue::Color(Color::from_hex("#44aa44").unwrap()),
+                ),
+                (
+                    "usage.warn".into(),
+                    ThemeValue::Color(Color::from_hex("#cc9933").unwrap()),
+                ),
+                (
+                    "usage.over".into(),
+                    ThemeValue::Color(Color::from_hex("#cc4444").unwrap()),
+                ),
+            ]),
+            &reg.tokens,
+        );
+        assert!(theme.missing(&reg.tokens).is_empty());
+
+        let mut bar = Statusbar::from_config(
+            &json!({"left": [], "right": ["usage", "tabs"], "cell_width": 8.0, "cell_height": 16.0}),
+            Waker::new(|| {}),
+        );
+        bar.tab_active = Some(1);
+        bar.tab_total = 2;
+        bar.damaged = false;
+
+        let mut cx = Ctx::new(Some(SlotId(7)), false, Waker::new(|| {}));
+        let ev = Event::Bus(BusEvent {
+            name: "usage.changed".into(),
+            payload: json!({
+                "main": { "h5": 34, "d7": 61, "level": "ok" },
+                "alt": { "h5": 82, "d7": 40, "level": "warn" },
+                "cap": { "h5": 96, "d7": 70, "level": "over" },
+                "idle": null
+            }),
+        });
+        assert_eq!(bar.on_event(&ev, &mut cx), Handled::Yes);
+        assert!(bar.damaged());
+        assert!(cx.take_effects().contains(&Effect::Damage(SlotId(7))));
+
+        let mut scene = Scene::default();
+        bar.draw(Rect::new(0.0, 0.0, 900.0, 24.0), &mut scene, &theme);
+        assert!(!bar.damaged());
+        let texts = text_prims(&scene);
+        assert_eq!(
+            texts
+                .iter()
+                .map(|(_, t, c)| (t.as_str(), *c))
+                .collect::<Vec<_>>(),
+            vec![
+                ("alt 82 % · 7d 40 %", theme.color("usage.warn")),
+                ("cap 96 % · 7d 70 %", theme.color("usage.over")),
+                ("idle sin datos", theme.color("statusbar.fg")),
+                ("main 34 % · 7d 61 %", theme.color("usage.ok")),
+                ("1/2", theme.color("statusbar.accent")),
+            ]
+        );
+
+        assert_eq!(bar.on_event(&ev, &mut cx), Handled::Yes);
+        assert!(!bar.damaged());
+        assert!(cx.take_effects().is_empty());
+    }
+
+    #[test]
+    fn usage_segment_clips_as_a_block_without_dropping_silently() {
+        let theme = test_theme();
+        let mut bar = Statusbar::from_config(
+            &json!({"left": [], "right": ["usage", "tabs"], "cell_width": 8.0, "cell_height": 16.0}),
+            Waker::new(|| {}),
+        );
+        bar.tab_active = Some(1);
+        bar.tab_total = 3;
+
+        let mut cx = Ctx::new(Some(SlotId(8)), false, Waker::new(|| {}));
+        bar.on_event(
+            &Event::Bus(BusEvent {
+                name: "usage.changed".into(),
+                payload: json!({
+                    "alpha": { "h5": 10, "d7": 20, "level": "ok" },
+                    "beta": { "h5": 82, "d7": 40, "level": "warn" },
+                    "gamma": { "h5": 96, "d7": 70, "level": "over" }
+                }),
+            }),
+            &mut cx,
+        );
+
+        let mut scene = Scene::default();
+        bar.draw(Rect::new(0.0, 0.0, 280.0, 24.0), &mut scene, &theme);
+        let texts = text_prims(&scene);
+        let labels: Vec<&str> = texts.iter().map(|(_, t, _)| t.as_str()).collect();
+        assert_eq!(labels, ["alpha 10 % · 7d 20 %", "+2", "1/3"]);
+        assert_eq!(texts[1].2, theme.color("usage.over"));
+        for (x, text, _) in &texts {
+            let right = *x + text.chars().count() as f32 * 8.0;
+            assert!(right <= 280.0 - 8.0 + 0.01);
+        }
+
+        scene.clear();
+        bar.draw(Rect::new(0.0, 0.0, 48.0, 24.0), &mut scene, &theme);
+        let tiny = text_prims(&scene);
+        assert_eq!(tiny.len(), 1);
+        assert_eq!(tiny[0].1, "+3");
+    }
+
+    #[test]
+    fn real_base_theme_resolves_all_statusbar_and_usage_tokens() {
+        let mut reg = Registry::default();
+        StatusbarModule.register(&mut reg.for_module(0, "statusbar"));
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (values, errors) = term_config::load_theme(&root, "base");
+        assert!(errors.is_empty(), "errors: {errors:?}");
+        let theme = Theme::new(values, &reg.tokens);
+        assert!(theme.missing(&reg.tokens).is_empty());
+        assert_ne!(theme.color("usage.ok"), Color::TRANSPARENT);
+        assert_ne!(theme.color("usage.warn"), Color::TRANSPARENT);
+        assert_ne!(theme.color("usage.over"), Color::TRANSPARENT);
+        assert_ne!(theme.color("usage.ok"), theme.color("usage.warn"));
+        assert_ne!(theme.color("usage.warn"), theme.color("usage.over"));
     }
 }

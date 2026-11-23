@@ -8,3 +8,6 @@ publish.workspace = true
 serde_json.workspace = true
 term-core = { path = "../../crates/term-core" }
 term-widgets = { path = "../../crates/term-widgets" }
+
+[dev-dependencies]
+term-config = { path = "../../crates/term-config" }

@@ -1124,6 +1124,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mod-agents"
+version = "0.0.0"
+dependencies = [
+ "notify",
+ "serde_json",
+ "term-core",
+]
+
+[[package]]
 name = "mod-shell"
 version = "0.0.0"
 dependencies = [
@@ -1147,6 +1156,7 @@ name = "mod-statusbar"
 version = "0.0.0"
 dependencies = [
  "serde_json",
+ "term-config",
  "term-core",
  "term-widgets",
 ]
@@ -1158,6 +1168,14 @@ dependencies = [
  "serde_json",
  "term-core",
  "term-widgets",
+]
+
+[[package]]
+name = "mod-usage"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "term-core",
 ]
 
 [[package]]
@@ -2315,10 +2333,12 @@ dependencies = [
 name = "term-app"
 version = "0.0.0"
 dependencies = [
+ "mod-agents",
  "mod-shell",
  "mod-sidebar",
  "mod-statusbar",
  "mod-tabs",
+ "mod-usage",
  "serde_json",
  "term-config",
  "term-core",
