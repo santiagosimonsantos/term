@@ -770,8 +770,9 @@ fn draw_models_card(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect) {
         y += metrics.cell_height + 6.0;
     }
 
-    let num_col_w = (metrics.cell_width * 7.5).min(body.w * 0.19);
-    let name_w = (body.w - num_col_w * 3.0).max(0.0);
+    let num_col_w = (metrics.cell_width * 6.8).min(body.w * 0.18);
+    let left_w = (body.w - num_col_w * 3.0).max(0.0);
+    let (name_w, bar_x, bar_w) = split_name_and_bar(body.x, left_w);
     if y + metrics.cell_height <= body.y + body.h {
         let hdr = style(
             metrics.font_size(),
@@ -780,7 +781,7 @@ fn draw_models_card(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect) {
         );
         draw_right_aligned(
             scene,
-            body.x + name_w,
+            body.x + left_w,
             y,
             num_col_w,
             metrics,
@@ -789,7 +790,7 @@ fn draw_models_card(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect) {
         );
         draw_right_aligned(
             scene,
-            body.x + name_w + num_col_w,
+            body.x + left_w + num_col_w,
             y,
             num_col_w,
             metrics,
@@ -798,7 +799,7 @@ fn draw_models_card(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect) {
         );
         draw_right_aligned(
             scene,
-            body.x + name_w + num_col_w * 2.0,
+            body.x + left_w + num_col_w * 2.0,
             y,
             num_col_w,
             metrics,
@@ -817,23 +818,10 @@ fn draw_models_card(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect) {
 
     let row_h = (metrics.cell_height + 6.0).max(16.0);
     let max_weight = agg.models.iter().map(|m| m.weight).max().unwrap_or(0);
+    let pill_h = 5.0f32.min(row_h * 0.35);
     for m in &agg.models {
         if y + row_h > body.y + body.h + 1.0 {
             break;
-        }
-        let ratio = if max_weight > 0 && !m.is_more {
-            (m.weight as f32 / max_weight as f32).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        if ratio > 0.0 && name_w > 12.0 {
-            let fill_w = (name_w * ratio).max(4.0);
-            scene.push(Prim::Rect {
-                rect: Rect::new(body.x, y + 1.0, fill_w, row_h - 3.0),
-                fill: cx.theme.color("ui.bg"),
-                radius: 3.0,
-                border: None,
-            });
         }
         let ty = y + ((row_h - metrics.cell_height) * 0.5).max(0.0);
         let dot_sz = 6.0;
@@ -861,12 +849,22 @@ fn draw_models_card(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect) {
             &m.name,
             row_style.clone(),
         );
+        if bar_w >= 16.0 && max_weight > 0 && m.weight > 0 {
+            let ratio = (m.weight as f32 / max_weight as f32).clamp(0.0, 1.0);
+            let fill_w = (bar_w * ratio).max(3.0).min(bar_w);
+            scene.push(Prim::Rect {
+                rect: Rect::new(bar_x, y + (row_h - pill_h) * 0.5, fill_w, pill_h),
+                fill: cx.theme.color(m.provider.token()),
+                radius: pill_h * 0.5,
+                border: None,
+            });
+        }
         let in_s = format_opt_compact(m.input);
         let out_s = format_opt_compact(m.output);
         let tasks_s = format_compact(m.tasks);
         draw_right_aligned(
             scene,
-            body.x + name_w,
+            body.x + left_w,
             ty,
             num_col_w,
             metrics,
@@ -875,7 +873,7 @@ fn draw_models_card(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect) {
         );
         draw_right_aligned(
             scene,
-            body.x + name_w + num_col_w,
+            body.x + left_w + num_col_w,
             ty,
             num_col_w,
             metrics,
@@ -884,7 +882,7 @@ fn draw_models_card(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect) {
         );
         draw_right_aligned(
             scene,
-            body.x + name_w + num_col_w * 2.0,
+            body.x + left_w + num_col_w * 2.0,
             ty,
             num_col_w,
             metrics,
@@ -931,8 +929,9 @@ fn draw_agents_card(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect, hits: &mut 
     }
 
     let mut y = body.y + 2.0;
-    let num_col_w = (metrics.cell_width * 7.5).min(body.w * 0.2);
-    let name_w = (body.w - num_col_w * 3.0).max(0.0);
+    let num_col_w = (metrics.cell_width * 6.8).min(body.w * 0.18);
+    let left_w = (body.w - num_col_w * 3.0).max(0.0);
+    let (name_w, bar_x, bar_w) = split_name_and_bar(body.x, left_w);
 
     if y + metrics.cell_height <= body.y + body.h {
         let hdr = style(
@@ -942,7 +941,7 @@ fn draw_agents_card(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect, hits: &mut 
         );
         draw_right_aligned(
             scene,
-            body.x + name_w,
+            body.x + left_w,
             y,
             num_col_w,
             metrics,
@@ -951,7 +950,7 @@ fn draw_agents_card(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect, hits: &mut 
         );
         draw_right_aligned(
             scene,
-            body.x + name_w + num_col_w,
+            body.x + left_w + num_col_w,
             y,
             num_col_w,
             metrics,
@@ -960,7 +959,7 @@ fn draw_agents_card(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect, hits: &mut 
         );
         draw_right_aligned(
             scene,
-            body.x + name_w + num_col_w * 2.0,
+            body.x + left_w + num_col_w * 2.0,
             y,
             num_col_w,
             metrics,
@@ -978,6 +977,14 @@ fn draw_agents_card(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect, hits: &mut 
     }
 
     let row_h = (metrics.cell_height + 10.0).max(22.0);
+    let max_tok = agg
+        .agents
+        .iter()
+        .map(|a| a.input.unwrap_or(0).saturating_add(a.output.unwrap_or(0)))
+        .max()
+        .unwrap_or(0);
+    let max_secs = agg.agents.iter().map(|a| a.agent_secs).max().unwrap_or(0);
+    let pill_h = 5.0f32.min(row_h * 0.3);
     for a in &agg.agents {
         if y + row_h > body.y + body.h + 1.0 {
             break;
@@ -1037,13 +1044,41 @@ fn draw_agents_card(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect, hits: &mut 
             a.label,
             row_style.clone(),
         );
+        if bar_w >= 16.0 {
+            let tok = a.input.unwrap_or(0).saturating_add(a.output.unwrap_or(0));
+            let fill_w = if max_tok > 0 {
+                if tok > 0 {
+                    Some((bar_w * (tok as f32 / max_tok as f32)).max(3.0).min(bar_w))
+                } else if a.agent_secs > 0 {
+                    Some(2.0)
+                } else {
+                    None
+                }
+            } else if max_secs > 0 && a.agent_secs > 0 {
+                Some(
+                    (bar_w * (a.agent_secs as f32 / max_secs as f32))
+                        .max(3.0)
+                        .min(bar_w),
+                )
+            } else {
+                None
+            };
+            if let Some(fw) = fill_w {
+                scene.push(Prim::Rect {
+                    rect: Rect::new(bar_x, row_rect.y + (row_rect.h - pill_h) * 0.5, fw, pill_h),
+                    fill: cx.theme.color("chart.input"),
+                    radius: pill_h * 0.5,
+                    border: None,
+                });
+            }
+        }
 
         let in_s = format_opt_compact(a.input);
         let out_s = format_opt_compact(a.output);
         let time_s = format_duration(a.agent_secs);
         draw_right_aligned(
             scene,
-            body.x + name_w,
+            body.x + left_w,
             ty,
             num_col_w,
             metrics,
@@ -1052,7 +1087,7 @@ fn draw_agents_card(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect, hits: &mut 
         );
         draw_right_aligned(
             scene,
-            body.x + name_w + num_col_w,
+            body.x + left_w + num_col_w,
             ty,
             num_col_w,
             metrics,
@@ -1061,7 +1096,7 @@ fn draw_agents_card(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect, hits: &mut 
         );
         draw_right_aligned(
             scene,
-            body.x + name_w + num_col_w * 2.0,
+            body.x + left_w + num_col_w * 2.0,
             ty,
             num_col_w,
             metrics,
@@ -1079,6 +1114,16 @@ fn draw_agents_card(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect, hits: &mut 
         });
         y += row_h;
     }
+}
+
+fn split_name_and_bar(origin_x: f32, left_w: f32) -> (f32, f32, f32) {
+    if left_w < 120.0 {
+        return (left_w, origin_x + left_w, 0.0);
+    }
+    let name_w = (left_w * 0.58).max(80.0);
+    let bar_x = origin_x + name_w + 4.0;
+    let bar_w = (left_w - name_w - 10.0).max(0.0);
+    (name_w, bar_x, bar_w)
 }
 
 fn header_right_budget(inner_w: f32, metrics: TextMetrics, title: &str) -> f32 {

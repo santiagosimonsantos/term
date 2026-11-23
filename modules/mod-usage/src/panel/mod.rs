@@ -232,7 +232,7 @@ mod tests {
         let mut module = UsageModule::default();
         module.register(&mut reg.for_module(0, "usage"));
         let mut vals = HashMap::new();
-        for tok in [
+        for (idx, tok) in [
             "ui.bg",
             "ui.fg",
             "ui.surface",
@@ -252,10 +252,18 @@ mod tests {
             "provider.anthropic",
             "provider.openai",
             "provider.google",
-        ] {
+        ]
+        .iter()
+        .enumerate()
+        {
+            let v = (20 + idx * 10) as u8;
             vals.insert(
-                tok.into(),
-                ThemeValue::Color(term_core::Color::rgb8(240, 240, 240)),
+                (*tok).into(),
+                ThemeValue::Color(term_core::Color::rgb8(
+                    v,
+                    v.wrapping_add(30),
+                    v.wrapping_add(60),
+                )),
             );
         }
         Theme::new(vals, &reg.tokens)
@@ -579,5 +587,79 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn models_and_agents_draw_proportional_bars_without_name_backdrop() {
+        let theme = test_theme();
+        let area = Rect::new(0.0, 0.0, 1200.0, 760.0);
+        let mut panel = UsagePanel::with_synthetic(TextMetrics::new(8.0, 16.0));
+        let mut scene = Scene::default();
+        panel.draw(area, &mut scene, &theme);
+
+        let mid_x = area.w * 0.5;
+        let row3_y = area.h * 0.55;
+        let bg_color = theme.color("ui.bg");
+        let anthropic = theme.color("provider.anthropic");
+        let chart_input = theme.color("chart.input");
+
+        let model_name_backdrops = scene
+            .prims
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p,
+                    Prim::Rect { rect, fill, .. }
+                        if *fill == bg_color
+                            && rect.y > row3_y
+                            && rect.x < mid_x
+                            && rect.w < mid_x
+                )
+            })
+            .count();
+        assert_eq!(model_name_backdrops, 0);
+
+        let model_bars: Vec<f32> = scene
+            .prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Rect { rect, fill, .. }
+                    if *fill == anthropic
+                        && rect.y > row3_y
+                        && rect.x < mid_x
+                        && (rect.h - 5.0).abs() < 0.5
+                        && rect.w > 6.0 =>
+                {
+                    Some(rect.w)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            model_bars.len() >= 2,
+            "expected provider bars in MODELS: {model_bars:?}"
+        );
+        assert!(model_bars[0] > model_bars[1]);
+
+        let agent_bars: Vec<f32> = scene
+            .prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Rect { rect, fill, .. }
+                    if *fill == chart_input
+                        && rect.y > row3_y
+                        && rect.x > mid_x
+                        && (rect.h - 5.0).abs() < 0.5 =>
+                {
+                    Some(rect.w)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            agent_bars.len() >= 2,
+            "expected grey bars in AGENTS: {agent_bars:?}"
+        );
+        assert!(agent_bars[0] > agent_bars[1]);
     }
 }

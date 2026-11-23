@@ -508,9 +508,12 @@ fn calc_delta(has_prev_window: bool, curr: Option<u64>, prev: Option<u64>) -> Op
         return None;
     }
     match (curr, prev) {
-        (Some(c), Some(p)) if p > 0 => Some(Delta::Pct(
-            (((c as f64 - p as f64) / p as f64) * 100.0).round() as i32,
-        )),
+        (Some(c), Some(p)) if p > 0 => {
+            let pct = (((c as f64 - p as f64) / p as f64) * 100.0)
+                .round()
+                .clamp(-99.0, 999.0) as i32;
+            Some(Delta::Pct(pct))
+        }
         (Some(c), _) if c > 0 => Some(Delta::New),
         _ => None,
     }
@@ -696,6 +699,37 @@ mod tests {
         let all = aggregate(&stats, Period::All, None);
         assert_eq!(all.input_delta, None);
         assert_eq!(all.tasks_delta, None);
+    }
+
+    #[test]
+    fn clamps_extreme_deltas_to_999_and_minus_99() {
+        let spike = UsageStats {
+            today: 100,
+            rows: Arc::from(vec![
+                row(90, Agent::Claude, "claude-opus-4-6", Some(1), Some(1)),
+                row(
+                    100,
+                    Agent::Claude,
+                    "claude-opus-4-6",
+                    Some(100_000),
+                    Some(10_000),
+                ),
+            ]),
+        };
+        let agg = aggregate(&spike, Period::Days7, None);
+        assert_eq!(agg.input_delta, Some(Delta::Pct(999)));
+        assert_eq!(format_delta(agg.input_delta.unwrap()), "+999%");
+
+        let drop = UsageStats {
+            today: 100,
+            rows: Arc::from(vec![
+                row(90, Agent::Claude, "claude-opus-4-6", Some(1_000), Some(100)),
+                row(100, Agent::Claude, "claude-opus-4-6", Some(0), Some(0)),
+            ]),
+        };
+        let agg = aggregate(&drop, Period::Days7, None);
+        assert_eq!(agg.input_delta, Some(Delta::Pct(-99)));
+        assert_eq!(format_delta(agg.input_delta.unwrap()), "-99%");
     }
 
     #[test]
