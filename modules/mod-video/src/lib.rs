@@ -1,14 +1,17 @@
 pub mod cast;
 pub mod player;
+pub mod video;
 
 use serde_json::{Value, json};
 use term_core::{Command, Component, Ctx, Module, ModuleRegistry};
 
 use crate::player::Cast;
+use crate::video::Video;
 
 #[derive(Default)]
 pub struct VideoModule {
     enabled: bool,
+    pending_overlay_file: Option<String>,
 }
 
 impl VideoModule {
@@ -24,7 +27,12 @@ impl Module for VideoModule {
 
     fn register(&mut self, reg: &mut ModuleRegistry<'_>) {
         reg.component("cast");
+        reg.component("video");
         reg.command("cast.open", "Open an asciinema .cast recording in a tab");
+        reg.command(
+            "video.open",
+            "Play a video file via ffmpeg: video.open [--overlay] <file>",
+        );
         reg.subscribe("app.sync");
         reg.subscribe("font.changed");
         reg.token("terminal.foreground", None);
@@ -63,9 +71,6 @@ impl Module for VideoModule {
     }
 
     fn create(&mut self, kind: &str, config: &Value, cx: &mut Ctx) -> Option<Box<dyn Component>> {
-        if kind != "cast" {
-            return None;
-        }
         let enabled = config
             .get("enabled")
             .and_then(Value::as_bool)
@@ -73,11 +78,33 @@ impl Module for VideoModule {
         if !enabled {
             return None;
         }
-        let (cast, title) = Cast::from_config(config, cx.waker());
-        if let Some(slot) = cx.slot {
-            cx.publish("pane.title", json!({ "slot": slot.0, "title": title }));
+        match kind {
+            "cast" => {
+                let (cast, title) = Cast::from_config(config, cx.waker());
+                if let Some(slot) = cx.slot {
+                    cx.publish("pane.title", json!({ "slot": slot.0, "title": title }));
+                }
+                Some(Box::new(cast))
+            }
+            "video" => {
+                let mut effective = config.clone();
+                if effective.get("file").and_then(Value::as_str).is_none()
+                    && let Some(file) = self.pending_overlay_file.take()
+                {
+                    if let Some(obj) = effective.as_object_mut() {
+                        obj.insert("file".into(), Value::String(file));
+                    } else {
+                        effective = json!({ "file": file });
+                    }
+                }
+                let (video, title) = Video::from_config(&effective, cx.waker());
+                if let Some(slot) = cx.slot {
+                    cx.publish("pane.title", json!({ "slot": slot.0, "title": title }));
+                }
+                Some(Box::new(video))
+            }
+            _ => None,
         }
-        Some(Box::new(cast))
     }
 
     fn command(&mut self, cmd: &Command, cx: &mut Ctx) -> Result<(), String> {
@@ -95,7 +122,48 @@ impl Module for VideoModule {
                 cx.run(Command::new("tab.new", vec!["cast".into(), payload]));
                 Ok(())
             }
+            "video.open" => {
+                if !self.enabled {
+                    return Err(
+                        "video module is disabled (set [modules.video] enabled = true)".into(),
+                    );
+                }
+                let (overlay, file) = parse_video_open_args(&cmd.args)?;
+                if overlay {
+                    self.pending_overlay_file = Some(file);
+                    cx.run(Command::new("layout.overlay", vec!["video".into()]));
+                } else {
+                    let payload = json!({ "file": file }).to_string();
+                    cx.run(Command::new("tab.new", vec!["video".into(), payload]));
+                }
+                Ok(())
+            }
             _ => Err(format!("unknown video command: {}", cmd.name)),
         }
     }
+}
+
+fn parse_video_open_args(args: &[String]) -> Result<(bool, String), String> {
+    let mut overlay = false;
+    let mut file: Option<&str> = None;
+    for arg in args {
+        if arg == "--overlay" {
+            if overlay {
+                return Err("usage: video.open [--overlay] <file>".into());
+            }
+            overlay = true;
+        } else if arg.starts_with("--") {
+            return Err(format!(
+                "unknown option {arg:?}; usage: video.open [--overlay] <file>"
+            ));
+        } else if file.is_none() && !arg.is_empty() {
+            file = Some(arg);
+        } else {
+            return Err("usage: video.open [--overlay] <file>".into());
+        }
+    }
+    let Some(path) = file else {
+        return Err("usage: video.open [--overlay] <file>".into());
+    };
+    Ok((overlay, path.to_owned()))
 }
