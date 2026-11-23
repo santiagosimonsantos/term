@@ -11,7 +11,7 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 | B-1 | Proceso adaptado en código: `./bus ask` con worktree como directorio de trabajo (`--cwd`) y escritura de codex en `.agentbus/` del repo principal; arreglo de `ci.sh` (§13) | claude | `./bus ask codex --cwd ~/dev/terminal-wt/codex ...` crea un fichero en el worktree y contesta por el bus | hecho (df93087) |
 | B-2 | Workspace y contratos de `term-core` (§4, §5): `Module`, `Component`, `Scene` (con texto libre, esquinas redondeadas, imágenes, recorte), `Layout` (con capa superpuesta), ratón, `Registry`, comandos, eventos, tokens de tema | claude | `cargo doc -p term-core` y el usuario aprueba los contratos | hecho (fa7b580) |
 | B-3 | Guardas de CI: `tools/deps-check` (§4), colores literales fuera de temas (§2.4), código de SO fuera de sus crates (§3) | codex | cada guarda falla con un caso de prueba que la viola y pasa en `main` | hecho (3477604) |
-| B-4 | CI en verde en Linux y macOS | claude + usuario | `tools/ci.sh` da `ci: ok` en ambos | abierto |
+| B-4 | CI en verde en Linux y macOS | claude + usuario | `tools/ci.sh` da `ci: ok` en ambos | macOS hecho (e0c8657, Apple M5, 278 tests; verificador sin FALLA); Linux: repasar `tools/ci.sh` tras mezclar (sin medir) |
 
 ## Ola 1: terminal mínima usable
 
@@ -35,6 +35,7 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 | P-4 | `cat` de 100 MB no más lento que Alacritty (§9) | sin asignar | mediana de 3 en el banco ≤ Alacritty (2026-11-23, 819aa32: term 899 ms, Alacritty 793 ms; muestras 899/813/915 y 737/793/838) | abierto |
 | N-1 | `notify-send` queda huérfano al cerrar `term` (visto en vivo 2026-11-23): matar los pendientes al soltar el notificador | sin asignar | cerrar `term` con una notificación abierta no deja procesos `notify-send` | abierto |
 | N-2 | Cambiar `[layout]` en caliente pierde las pestañas extra creadas con `tab.new` (relayout solo reutiliza las del layout base; visto en la revisión de C-0) | sin asignar | recargar con otro layout conserva las pestañas abiertas y su entorno | abierto |
+| M-1 | macOS: los botones de ventana (semáforo) tapan la primera pestaña (visto en vivo 2026-11-23, Apple M5) | sin asignar | en macOS la barra de pestañas deja libre el hueco de los botones; título de la pestaña 1 legible |
 | Z-1 | Tamaño de letra en caliente: `font.size` + atajos de zoom + los paneles abiertos se ajustan (`font.changed`) | agy | `ctrl+=` agranda la letra y `stty size` de una shell abierta cambia sin reiniciar | hecho (ba5aa3a; en vivo stty 39x102 → 28x70 → 39x102; sin revisión cruzada: codex sin cuota) |
 
 ## Ola 2: disposición y barras
