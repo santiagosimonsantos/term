@@ -31,6 +31,9 @@ pub fn default_keys() -> &'static [(&'static str, &'static str)] {
             ("cmd+alt+up", "pane.focus up"),
             ("cmd+alt+down", "pane.focus down"),
             ("cmd+b", "layout.toggle sidebar"),
+            ("cmd+=", "font.size +1"),
+            ("cmd+-", "font.size -1"),
+            ("cmd+0", "font.size reset"),
         ]
     }
     #[cfg(not(target_os = "macos"))]
@@ -47,6 +50,9 @@ pub fn default_keys() -> &'static [(&'static str, &'static str)] {
             ("ctrl+alt+up", "pane.focus up"),
             ("ctrl+alt+down", "pane.focus down"),
             ("ctrl+shift+b", "layout.toggle sidebar"),
+            ("ctrl+=", "font.size +1"),
+            ("ctrl+-", "font.size -1"),
+            ("ctrl+0", "font.size reset"),
         ]
     }
 }
