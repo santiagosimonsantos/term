@@ -60,6 +60,7 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 - 2026-11-23 13:37: agotada la bolsa Claude de agy (3 revisiones con Sonnet; vuelve en ~4 h 44 min, sobre las 18:20). A-4 integrado (dbee1f8). Seguimos con Gemini en agy.
 - 2026-11-23: A-1 integrado (hooks para Claude Code, codex y agy; tools/hooks/). Latencia fuera del sandbox n=200: media 13,6 ms, p95 21,1, máx 26 (aceptado: criterio sobre la media). A-2 integrado (mod-agents).
 - 2026-11-23 14:00, en curso: A-3 (codex-3, último arreglo: fallback term-<uid> 0700 en term-pty; resto verificado), G-1 (agy, arreglos de orden waiting y context_pct; en vivo OK, evidence/claude/g1-*.png), G-2 (agy-2, buzón), G-3 (codex, colisiones), ipc-flaky (codex-2: tests::live_socket_blocks_and_dead_one_is_replaced falla ~1/3 con AddrInUse). Ramas: codex/a3-shell, agy/g1-sidebar-agents, agy/g2-inbox, codex/g3-collisions, codex/ipc-flaky. Pendiente del usuario: permiso para probar en vivo una notificación (app.notify), statusLine de agy en su settings.json, B-4 y pruebas en macOS.
+- 2026-11-23: A-3 integrado (e0dfacd) tras 4 rondas; seguridad: ESC/C0/C1/DEL filtrados en bracketed paste, ficheros 0600 en dir 0700 (XDG_RUNTIME_DIR o temp_dir/term-<uid>). Opcional pendiente: helper ensure_private_dir en term-pty/src/unix.rs y test de paste/ preexistente 0755. G-1 integrado (2e8cf8e).
 
 ### Cierre de la sesión 2026-11-22 (para retomar)
 - **Hecho**: ola 0 salvo B-4; ola 1 salvo T-9 (`grep` en `BACKLOG.md`: 15/40). `main` en verde (`tools/ci.sh`).
