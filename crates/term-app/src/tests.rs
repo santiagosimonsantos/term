@@ -214,6 +214,21 @@ fn default_key_runs_module_command_and_effects_reach_outbox() {
 }
 
 #[test]
+fn app_notify_queues_a_notification_for_the_focused_pane() {
+    let (mut app, _) = app_with(with_sidebar(), &[]);
+    assert!(app.run(Command::parse("app.notify").unwrap()).is_err());
+    app.run(Command::parse("app.notify hello big world").unwrap())
+        .unwrap();
+    let out = app.take_outbox();
+    assert_eq!(out.len(), 1);
+    let Effect::Notify { title, body, slot } = &out[0] else {
+        panic!("expected a notification");
+    };
+    assert_eq!((title.as_str(), body.as_str()), ("hello", "big world"));
+    assert!(slot.is_some());
+}
+
+#[test]
 fn builtin_commands_validate_arguments() {
     let (mut app, _) = app_with(with_sidebar(), &[]);
     assert!(
@@ -777,4 +792,85 @@ fn components_get_the_font_cell_size_in_their_config() {
     app.run(Command::parse("layout.overlay panel").unwrap())
         .unwrap();
     assert_eq!(log(&shared)[0], "create panel 9.0x18.0");
+}
+
+type Seen = Rc<RefCell<(Vec<String>, Option<Waker>)>>;
+
+struct Background(Seen);
+
+impl Module for Background {
+    fn name(&self) -> &'static str {
+        "background"
+    }
+
+    fn register(&mut self, reg: &mut ModuleRegistry<'_>) {
+        reg.subscribe("app.sync");
+    }
+
+    fn create(
+        &mut self,
+        _: &str,
+        _: &serde_json::Value,
+        _: &mut Ctx,
+    ) -> Option<Box<dyn Component>> {
+        None
+    }
+
+    fn command(&mut self, _: &Command, _: &mut Ctx) -> Result<(), String> {
+        Err("none".into())
+    }
+
+    fn on_bus(&mut self, ev: &BusEvent, _: &mut Ctx) {
+        self.0.borrow_mut().0.push(ev.name.clone());
+    }
+
+    fn start(&mut self, config: &serde_json::Value, cx: &mut Ctx) {
+        let mut seen = self.0.borrow_mut();
+        seen.0.push(format!("start {config}"));
+        seen.1 = Some(cx.waker());
+    }
+}
+
+#[test]
+fn modules_without_components_start_with_config_and_sync_when_woken() {
+    let seen = Seen::default();
+    let mut loaded = Loaded::default();
+    loaded
+        .config
+        .modules
+        .insert("background".into(), serde_json::json!({"every": 5}));
+    let mut app = App::new(
+        vec![Box::new(Background(seen.clone()))],
+        loaded,
+        PathBuf::from("/nonexistent"),
+        Waker::new(|| {}),
+    );
+    app.start();
+    assert_eq!(seen.borrow().0, [r#"start {"every":5}"#]);
+
+    app.sync_woken_components();
+    assert_eq!(seen.borrow().0.len(), 1);
+
+    let waker = seen.borrow().1.clone().unwrap();
+    waker.wake();
+    app.sync_woken_components();
+    assert_eq!(seen.borrow().0.last().unwrap(), "app.sync");
+    app.sync_woken_components();
+    assert_eq!(seen.borrow().0.len(), 2);
+}
+
+#[test]
+fn focusing_a_pane_by_slot_switches_to_its_tab() {
+    let (mut app, _) = app_with(with_sidebar(), &[]);
+    app.run(Command::parse("pane.split right").unwrap())
+        .unwrap();
+    let target = app.focus.unwrap();
+    app.run(Command::parse("tab.new").unwrap()).unwrap();
+    assert_eq!(app.active_tab(), Some(1));
+
+    app.run(Command::parse(&format!("pane.focus {}", target.0)).unwrap())
+        .unwrap();
+    assert_eq!(app.active_tab(), Some(0));
+    assert_eq!(app.focus, Some(target));
+    assert!(app.run(Command::parse("pane.focus 999").unwrap()).is_err());
 }

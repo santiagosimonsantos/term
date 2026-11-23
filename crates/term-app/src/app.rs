@@ -12,7 +12,11 @@ use term_core::{
 };
 use term_ipc::Request;
 
-const APP_COMMANDS: [(&str, &str); 13] = [
+const APP_COMMANDS: [(&str, &str); 14] = [
+    (
+        "app.notify",
+        "show a native notification: app.notify <title> [text...]",
+    ),
     ("layout.toggle", "show or hide a zone: layout.toggle <zone>"),
     (
         "layout.overlay",
@@ -72,6 +76,7 @@ pub struct App {
     keys: Vec<(KeyChord, Command)>,
     waker: Waker,
     component_wakes: Arc<Mutex<HashSet<SlotId>>>,
+    module_wakes: Arc<Mutex<HashSet<usize>>>,
     size: Size,
     cell: Option<Size>,
     dirty_all: bool,
@@ -120,6 +125,7 @@ impl App {
             loaded,
             waker,
             component_wakes: Arc::new(Mutex::new(HashSet::new())),
+            module_wakes: Arc::new(Mutex::new(HashSet::new())),
             size: Size::new(0.0, 0.0),
             cell: None,
             dirty_all: true,
@@ -143,7 +149,19 @@ impl App {
         self.set_focus(focus);
         self.dirty_all = true;
         self.layout_changed = true;
-        self.drain(VecDeque::new());
+        let queue = self.start_modules();
+        self.drain(queue);
+    }
+
+    fn start_modules(&mut self) -> VecDeque<Effect> {
+        let mut queue = VecDeque::new();
+        for m in 0..self.modules.len() {
+            let config = self.loaded.config.module(self.modules[m].name()).clone();
+            let mut cx = Ctx::new(None, false, self.module_waker(m));
+            self.modules[m].start(&config, &mut cx);
+            queue.extend(cx.take_effects());
+        }
+        queue
     }
 
     pub fn should_exit(&self) -> bool {
@@ -178,7 +196,8 @@ impl App {
             self.relayout();
         }
         self.refresh_tab_header();
-        self.drain(VecDeque::new());
+        let queue = self.start_modules();
+        self.drain(queue);
     }
 
     /// Rebuilds the base layout from config, keeping instances whose component kind is unchanged.
@@ -366,6 +385,14 @@ impl App {
             .map(String::as_str)
             .ok_or_else(|| format!("{} needs an argument", cmd.name))?;
         match cmd.name.as_str() {
+            "app.notify" => {
+                self.outbox.push(Effect::Notify {
+                    title: arg.to_owned(),
+                    body: cmd.args[1..].join(" "),
+                    slot: self.focus,
+                });
+                return Ok(());
+            }
             "layout.toggle" => {
                 self.layout
                     .toggle(arg)
@@ -548,7 +575,17 @@ impl App {
                     }
                     value => {
                         let id = SlotId(parse_index(value)? as u64);
-                        panes.contains(&id).then_some(id)
+                        let tab = (0..self.tab_count())
+                            .find(|t| {
+                                self.tab_node(*t)
+                                    .is_some_and(|n| pane_slots(n).contains(&id))
+                            })
+                            .ok_or_else(|| format!("no pane {value}"))?;
+                        self.select_tab(tab)?;
+                        if let Some(f) = self.tab_focus.get_mut(tab) {
+                            *f = Some(id);
+                        }
+                        Some(id)
                     }
                 }
                 .ok_or_else(|| format!("no pane in direction {:?}", cmd.args[0]))?;
@@ -928,6 +965,27 @@ impl App {
     }
 
     pub fn sync_woken_components(&mut self) {
+        let modules: BTreeSet<usize> = self
+            .module_wakes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain()
+            .collect();
+        let sync = BusEvent {
+            name: COMPONENT_SYNC.into(),
+            payload: Value::Null,
+        };
+        let mut queue = VecDeque::new();
+        for m in modules {
+            if self.registry.subscribers(COMPONENT_SYNC).any(|s| s == m) {
+                let mut cx = Ctx::new(None, false, self.module_waker(m));
+                self.modules[m].on_bus(&sync, &mut cx);
+                queue.extend(cx.take_effects());
+            }
+        }
+        if !queue.is_empty() {
+            self.drain(queue);
+        }
         let slots: Vec<_> = {
             let mut wakes = self
                 .component_wakes
@@ -949,6 +1007,18 @@ impl App {
                 self.send(slot, &event);
             }
         }
+    }
+
+    fn module_waker(&self, m: usize) -> Waker {
+        let wakes = self.module_wakes.clone();
+        let app_waker = self.waker.clone();
+        Waker::new(move || {
+            wakes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(m);
+            app_waker.wake();
+        })
     }
 
     fn component_waker(&self, slot: SlotId) -> Waker {
