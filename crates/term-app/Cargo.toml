@@ -17,7 +17,9 @@ term-platform = { path = "../term-platform" }
 term-render = { path = "../term-render" }
 wgpu = "25"
 mod-shell = { path = "../../modules/mod-shell", optional = true }
+mod-sidebar = { path = "../../modules/mod-sidebar", optional = true }
 
 [features]
-default = ["mod-shell"]
+default = ["mod-shell", "sidebar"]
 mod-shell = ["dep:mod-shell"]
+sidebar = ["dep:mod-sidebar"]
