@@ -19,6 +19,8 @@ fn modules() -> Vec<Box<dyn Module>> {
         Box::new(mod_shell::ShellModule::default()),
         #[cfg(feature = "sidebar")]
         Box::new(mod_sidebar::SidebarModule),
+        #[cfg(feature = "statusbar")]
+        Box::new(mod_statusbar::StatusbarModule),
     ]
 }
 
@@ -100,6 +102,14 @@ impl PlatformApp for Gui {
     }
 
     fn on_wake(&mut self, ctx: &mut WindowContext<'_>) {
+        if self
+            ._server
+            .as_ref()
+            .is_some_and(Server::shutdown_requested)
+        {
+            ctx.exit();
+            return;
+        }
         if self.config_dirty.swap(false, Ordering::SeqCst) {
             let old = self.app.config().window.clone();
             self.app.reload_config();

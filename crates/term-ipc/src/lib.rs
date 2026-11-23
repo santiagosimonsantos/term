@@ -16,6 +16,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+#[cfg(unix)]
+use signal_hook::iterator::{Handle as SignalHandle, Signals};
 use term_core::{Command, CommandSpec, Waker};
 
 pub const SOCKET_ENV: &str = "TERM_SOCKET";
@@ -44,6 +46,60 @@ pub struct Server {
     path: PathBuf,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    signals: SignalWatcher,
+}
+
+struct SignalWatcher {
+    requested: Arc<AtomicBool>,
+    #[cfg(unix)]
+    handle: SignalHandle,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl SignalWatcher {
+    fn start(waker: Waker) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            let mut signals =
+                Signals::new([signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM])?;
+            let handle = signals.handle();
+            let requested = Arc::new(AtomicBool::new(false));
+            let thread_requested = requested.clone();
+            let thread = thread::spawn(move || {
+                if signals.forever().next().is_some() {
+                    thread_requested.store(true, Ordering::SeqCst);
+                    waker.wake();
+                }
+            });
+            Ok(Self {
+                requested,
+                handle,
+                thread: Some(thread),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = waker;
+            Ok(Self {
+                requested: Arc::new(AtomicBool::new(false)),
+                thread: None,
+            })
+        }
+    }
+
+    fn requested(&self) -> bool {
+        self.requested.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for SignalWatcher {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        self.handle.close();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl Server {
@@ -64,6 +120,7 @@ impl Server {
         limits: Limits,
     ) -> io::Result<Server> {
         sys::prepare_dir(dir)?;
+        let signals = SignalWatcher::start(waker.clone())?;
         let path = dir.join(format!("term-{}.sock", std::process::id()));
         let listener = sys::listen(&path)?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -93,11 +150,16 @@ impl Server {
             path,
             stop,
             thread: Some(thread),
+            signals,
         })
     }
 
     pub fn socket_path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn shutdown_requested(&self) -> bool {
+        self.signals.requested()
     }
 }
 
@@ -553,6 +615,67 @@ mod tests {
         let path = server.socket_path().to_owned();
         assert_eq!(socket_mode(&path).unwrap(), 0o600);
         drop(server);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn signal_child() {
+        let Ok(dir) = std::env::var("TERM_IPC_SIGNAL_CHILD") else {
+            return;
+        };
+        let (tx, _rx) = mpsc::channel();
+        let server = Server::start(Path::new(&dir), specs(), tx, Waker::new(|| {})).unwrap();
+        while !server.shutdown_requested() {
+            thread::sleep(Duration::from_millis(10));
+        }
+        drop(server);
+    }
+
+    #[test]
+    fn sigterm_stops_server_and_removes_socket() {
+        use std::process::{Command, Stdio};
+        use std::time::Instant;
+
+        let dir = tmp("signal");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::signal_child", "--nocapture"])
+            .env("TERM_IPC_SIGNAL_CHILD", &dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let path = Path::new(&dir).join(format!("term-{}.sock", child.id()));
+        let startup_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if path.exists() {
+                break;
+            }
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("signal child exited before creating socket: {status}");
+            }
+            if Instant::now() >= startup_deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("signal child did not create socket");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("child did not stop after SIGTERM");
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert!(status.success());
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
