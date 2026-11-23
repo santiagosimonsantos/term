@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::fs;
 use std::rc::Rc;
 use std::sync::mpsc;
 
@@ -26,7 +27,7 @@ struct ProbeComp(Shared, &'static str);
 
 impl Module for ProbeModule {
     fn name(&self) -> &'static str {
-        "probe"
+        if self.tabs_component { "tabs" } else { "probe" }
     }
 
     fn register(&mut self, reg: &mut ModuleRegistry<'_>) {
@@ -269,7 +270,7 @@ fn hide_single_tabs_header_tracks_tab_count() {
     loaded
         .config
         .modules
-        .insert("probe".into(), serde_json::json!({"hide_single": true}));
+        .insert("tabs".into(), serde_json::json!({"hide_single": true}));
     let (values, _) = term_config::load_theme(std::path::Path::new("/nonexistent"), "nocturno");
     loaded.theme_values = values;
     let mut app = App::new(
@@ -317,6 +318,73 @@ fn hide_single_tabs_header_tracks_tab_count() {
             .values()
             .any(|instance| instance.kind == "tabs")
     );
+}
+
+#[test]
+fn reload_updates_single_tab_header_for_module_config_changes() {
+    let shared = Shared::default();
+    let config_dir =
+        std::env::temp_dir().join(format!("term-app-tabs-reload-{}", std::process::id()));
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(
+        config_dir.join("config.toml"),
+        "[layout]\ncenter = \"tabs(probe)\"\n[layout.left]\ncomponent = \"sidebar\"\nwidth = 100.0\nvisible = true\n[modules.tabs]\nhide_single = false\n",
+    )
+    .unwrap();
+    let mut loaded = Loaded::default();
+    loaded.config.layout = with_sidebar();
+    loaded.config.window.padding = 0.0;
+    loaded
+        .config
+        .modules
+        .insert("tabs".into(), serde_json::json!({"hide_single": false}));
+    let (values, _) = term_config::load_theme(std::path::Path::new("/nonexistent"), "nocturno");
+    loaded.theme_values = values;
+    let mut app = App::new(
+        vec![Box::new(ProbeModule {
+            shared,
+            subscribe_layout: false,
+            tabs_component: true,
+        })],
+        loaded,
+        config_dir.clone(),
+        Waker::new(|| {}),
+    );
+    app.start();
+    assert!(matches!(
+        &app.layout.center,
+        Node::Stack {
+            header: Some(_),
+            ..
+        }
+    ));
+
+    fs::write(
+        config_dir.join("config.toml"),
+        "[layout]\ncenter = \"tabs(probe)\"\n[layout.left]\ncomponent = \"sidebar\"\nwidth = 100.0\nvisible = true\n[modules.tabs]\nhide_single = true\n",
+    )
+    .unwrap();
+    app.reload_config();
+    assert!(matches!(
+        &app.layout.center,
+        Node::Stack { header: None, .. }
+    ));
+
+    fs::write(
+        config_dir.join("config.toml"),
+        "[layout]\ncenter = \"tabs(probe)\"\n[layout.left]\ncomponent = \"sidebar\"\nwidth = 100.0\nvisible = true\n[modules.tabs]\nhide_single = false\n",
+    )
+    .unwrap();
+    app.reload_config();
+    assert!(matches!(
+        &app.layout.center,
+        Node::Stack {
+            header: Some(_),
+            ..
+        }
+    ));
+    drop(app);
+    fs::remove_dir_all(config_dir).unwrap();
 }
 
 #[test]

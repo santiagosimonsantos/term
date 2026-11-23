@@ -177,6 +177,7 @@ impl App {
         if self.loaded.config.layout != old {
             self.relayout();
         }
+        self.refresh_tab_header();
         self.drain(VecDeque::new());
     }
 
