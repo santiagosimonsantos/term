@@ -165,7 +165,7 @@ impl Vm {
                 }
                 _ => Ok(VmState::Continue),
             },
-        );
+        )?;
         let commands = lua.create_table()?;
         let events = lua.create_table()?;
         let term = lua.create_table()?;
