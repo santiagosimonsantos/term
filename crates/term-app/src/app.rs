@@ -12,7 +12,11 @@ use term_core::{
 };
 use term_ipc::Request;
 
-const APP_COMMANDS: [(&str, &str); 13] = [
+const APP_COMMANDS: [(&str, &str); 14] = [
+    (
+        "app.notify",
+        "show a native notification: app.notify <title> [text...]",
+    ),
     ("layout.toggle", "show or hide a zone: layout.toggle <zone>"),
     (
         "layout.overlay",
@@ -366,6 +370,14 @@ impl App {
             .map(String::as_str)
             .ok_or_else(|| format!("{} needs an argument", cmd.name))?;
         match cmd.name.as_str() {
+            "app.notify" => {
+                self.outbox.push(Effect::Notify {
+                    title: arg.to_owned(),
+                    body: cmd.args[1..].join(" "),
+                    slot: self.focus,
+                });
+                return Ok(());
+            }
             "layout.toggle" => {
                 self.layout
                     .toggle(arg)

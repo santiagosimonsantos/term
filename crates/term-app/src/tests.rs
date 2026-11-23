@@ -214,6 +214,19 @@ fn default_key_runs_module_command_and_effects_reach_outbox() {
 }
 
 #[test]
+fn app_notify_queues_a_notification_for_the_focused_pane() {
+    let (mut app, _) = app_with(with_sidebar(), &[]);
+    assert!(app.run(Command::parse("app.notify").unwrap()).is_err());
+    app.run(Command::parse("app.notify hello big world").unwrap())
+        .unwrap();
+    let [Effect::Notify { title, body, slot }] = app.take_outbox().try_into().unwrap() else {
+        panic!("expected one notification");
+    };
+    assert_eq!((title.as_str(), body.as_str()), ("hello", "big world"));
+    assert!(slot.is_some());
+}
+
+#[test]
 fn builtin_commands_validate_arguments() {
     let (mut app, _) = app_with(with_sidebar(), &[]);
     assert!(
