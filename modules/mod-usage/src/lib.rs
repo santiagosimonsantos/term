@@ -5,12 +5,14 @@ pub mod stats;
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use term_core::{BusEvent, Command, Component, Ctx, Effect, Module, ModuleRegistry, Waker};
+
+use stats::UsageStats;
 
 const DEFAULT_WARN: f64 = 80.0;
 const DEFAULT_OVER: f64 = 95.0;
@@ -164,12 +166,42 @@ impl Drop for UsageWatcher {
     }
 }
 
+struct IndexState {
+    sources: index::Sources,
+    handle: Arc<Mutex<Arc<index::Handle>>>,
+}
+
+struct IndexSource {
+    handle: Arc<Mutex<Arc<index::Handle>>>,
+    _waker: Arc<Waker>,
+}
+
+impl panel::UsageSource for IndexSource {
+    fn snapshot(&self) -> UsageStats {
+        let handle = self
+            .handle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        handle.snapshot()
+    }
+
+    fn is_loading(&self) -> bool {
+        let s = self.snapshot();
+        s.today == 0 && s.rows.is_empty()
+    }
+}
+
 pub struct UsageModule {
     config: Option<UsageConfig>,
     published: Option<UsageSnapshot>,
     over_accounts: HashSet<String>,
     watcher: Option<UsageWatcher>,
     poll_interval: Duration,
+    index: Option<IndexState>,
+    panel_wakers: Arc<Mutex<Vec<Weak<Waker>>>>,
+    #[cfg(test)]
+    index_override: Option<(index::Sources, PathBuf)>,
 }
 
 impl Default for UsageModule {
@@ -180,6 +212,10 @@ impl Default for UsageModule {
             over_accounts: HashSet::new(),
             watcher: None,
             poll_interval: DEFAULT_POLL,
+            index: None,
+            panel_wakers: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(test)]
+            index_override: None,
         }
     }
 }
@@ -191,6 +227,89 @@ impl UsageModule {
             poll_interval,
             ..Self::default()
         }
+    }
+
+    #[cfg(test)]
+    fn with_index_sources(sources: index::Sources, cache_path: PathBuf) -> Self {
+        Self {
+            index_override: Some((sources, cache_path)),
+            ..Self::default()
+        }
+    }
+
+    fn composite_waker(&self) -> Waker {
+        let wakers = self.panel_wakers.clone();
+        Waker::new(move || {
+            let live: Vec<Arc<Waker>> = {
+                let mut guard = wakers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut live = Vec::new();
+                guard.retain(|w| match w.upgrade() {
+                    Some(strong) => {
+                        live.push(strong);
+                        true
+                    }
+                    None => false,
+                });
+                live
+            };
+            for w in live {
+                w.wake();
+            }
+        })
+    }
+
+    fn has_live_panels(&self) -> bool {
+        let mut guard = self
+            .panel_wakers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.retain(|w| w.strong_count() > 0);
+        !guard.is_empty()
+    }
+
+    fn index_sources(&self, cfg: &UsageConfig) -> (index::Sources, PathBuf) {
+        #[cfg(test)]
+        if let Some((sources, cache)) = &self.index_override {
+            return (sources.clone(), cache.clone());
+        }
+        let claude = cfg
+            .accounts
+            .iter()
+            .filter(|(_, dir)| dir.is_dir())
+            .map(|(name, dir)| (name.clone(), dir.clone()))
+            .collect();
+        let codex = home_subdir(".codex");
+        let agy = home_subdir(".gemini/antigravity-cli");
+        let cache = state_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("usage-index.json");
+        (index::Sources { claude, codex, agy }, cache)
+    }
+
+    fn ensure_index(&mut self, cfg: &UsageConfig) -> Arc<Mutex<Arc<index::Handle>>> {
+        let (sources, cache) = self.index_sources(cfg);
+        let needs_spawn = self.index.as_ref().is_none_or(|s| s.sources != sources);
+        if !needs_spawn && let Some(state) = &self.index {
+            return state.handle.clone();
+        }
+        let waker = self.composite_waker();
+        let spawned = Arc::new(index::spawn(sources.clone(), cache, waker));
+        if let Some(state) = &mut self.index {
+            *state
+                .handle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = spawned;
+            state.sources = sources;
+            return state.handle.clone();
+        }
+        let handle = Arc::new(Mutex::new(spawned));
+        self.index = Some(IndexState {
+            sources,
+            handle: handle.clone(),
+        });
+        handle
     }
 
     fn apply_snapshot(&mut self, next: UsageSnapshot, cx: &mut Ctx) {
@@ -243,13 +362,36 @@ impl Module for UsageModule {
         reg.token("provider.google", Some("ui.accent"));
     }
 
-    fn create(&mut self, kind: &str, config: &Value, _cx: &mut Ctx) -> Option<Box<dyn Component>> {
+    fn create(&mut self, kind: &str, config: &Value, cx: &mut Ctx) -> Option<Box<dyn Component>> {
         if kind != "usage-panel" {
             return None;
         }
-        Some(Box::new(panel::UsagePanel::empty(
+        let cfg = self
+            .config
+            .clone()
+            .unwrap_or_else(|| UsageConfig::from_value(config));
+        let handle_slot = self.ensure_index(&cfg);
+        let waker_guard = Arc::new(cx.waker());
+        {
+            let mut guard = self
+                .panel_wakers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.retain(|w| w.strong_count() > 0);
+            guard.push(Arc::downgrade(&waker_guard));
+        }
+        let panel = panel::UsagePanel::new(
+            Box::new(IndexSource {
+                handle: handle_slot.clone(),
+                _waker: waker_guard,
+            }),
             panel::metrics_from_config(config),
-        )))
+        );
+        handle_slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .wake();
+        Some(Box::new(panel))
     }
 
     fn command(&mut self, cmd: &Command, cx: &mut Ctx) -> Result<(), String> {
@@ -297,7 +439,48 @@ impl Module for UsageModule {
                 self.poll_interval,
             ));
         }
-        self.config = Some(next_cfg);
+        self.config = Some(next_cfg.clone());
+        let sources_changed = self
+            .index
+            .as_ref()
+            .is_some_and(|s| s.sources != self.index_sources(&next_cfg).0);
+        if sources_changed {
+            if self.has_live_panels() {
+                let handle_slot = self.ensure_index(&next_cfg);
+                handle_slot
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .wake();
+            } else {
+                self.index = None;
+            }
+        }
+    }
+}
+
+fn home_subdir(rel: &str) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    let path = PathBuf::from(home).join(rel);
+    path.is_dir().then_some(path)
+}
+
+fn state_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("TERM_SOCKET")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .and_then(|socket| socket.parent().map(Path::to_path_buf))
+    {
+        return Some(dir);
+    }
+    if let Some(xdg) = std::env::var_os("XDG_STATE_HOME").filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(xdg).join("term"));
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let mac = home.join("Library/Application Support");
+    if mac.is_dir() {
+        Some(mac.join("term"))
+    } else {
+        Some(home.join(".local/state/term"))
     }
 }
 
@@ -699,7 +882,11 @@ mod tests {
 
     #[test]
     fn registers_usage_panel_and_usage_open_dispatches_overlay() {
-        let mut module = UsageModule::default();
+        let dir = TempDir::new("register");
+        let mut module = UsageModule::with_index_sources(
+            index::Sources::default(),
+            dir.path().join("usage-index.json"),
+        );
         let mut reg = Registry::default();
         module.register(&mut reg.for_module(0, "usage"));
         assert_eq!(reg.component_owner("usage-panel"), Some(0));
@@ -725,5 +912,144 @@ mod tests {
 
         let bad = Command::parse("usage.open extra").unwrap();
         assert!(module.command(&bad, &mut cx).is_err());
+    }
+
+    #[test]
+    fn usage_panel_loads_from_index_only_when_opened_and_transitions_from_loading_to_data() {
+        use std::collections::HashMap;
+        use term_core::{Color, Event, Prim, Rect, Scene, Theme, ThemeValue};
+
+        let root = TempDir::new("panel-index");
+        let claude_dir = root.path().join("claude-main");
+        let proj = claude_dir.join("projects/demo");
+        fs::create_dir_all(&proj).unwrap();
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let line1 = json!({
+            "timestamp": now_secs.saturating_sub(120),
+            "type": "user",
+            "message": { "role": "user", "content": "hi" }
+        });
+        let line2 = json!({
+            "timestamp": now_secs.saturating_sub(60),
+            "type": "assistant",
+            "message": {
+                "id": "m1",
+                "model": "claude-sonnet-4-6",
+                "usage": {
+                    "input_tokens": 120_000,
+                    "cache_read_input_tokens": 60_000,
+                    "output_tokens": 15_000
+                }
+            }
+        });
+        fs::write(proj.join("s1.jsonl"), format!("{line1}\n{line2}\n")).unwrap();
+
+        let cache = root.path().join("usage-index.json");
+        let sources = index::Sources {
+            claude: vec![("main".into(), claude_dir)],
+            codex: None,
+            agy: None,
+        };
+        let mut module = UsageModule::with_index_sources(sources, cache.clone());
+        let mut reg = Registry::default();
+        module.register(&mut reg.for_module(0, "usage"));
+
+        let mut start_cx = Ctx::new(None, false, Waker::new(|| {}));
+        module.start(&json!({}), &mut start_cx);
+        thread::sleep(Duration::from_millis(50));
+        assert!(!cache.exists());
+
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wakes_cb = wakes.clone();
+        let mut create_cx = Ctx::new(
+            None,
+            true,
+            Waker::new(move || {
+                wakes_cb.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        let mut panel = module
+            .create("usage-panel", &json!({}), &mut create_cx)
+            .unwrap();
+
+        let mut vals = HashMap::new();
+        for tok in [
+            "ui.bg",
+            "ui.fg",
+            "ui.surface",
+            "ui.muted",
+            "ui.accent",
+            "ui.border.idle",
+            "ui.border.focus",
+            "ui.tab.active",
+            "ui.tab.idle",
+            "ui.tab.fg",
+            "ui.tab.active_fg",
+            "agents.state.working",
+            "chart.input",
+            "chart.output",
+            "chart.up",
+            "chart.down",
+            "provider.anthropic",
+            "provider.openai",
+            "provider.google",
+        ] {
+            vals.insert(tok.into(), ThemeValue::Color(Color::rgb8(220, 220, 220)));
+        }
+        let theme = Theme::new(vals, &reg.tokens);
+        let area = Rect::new(0.0, 0.0, 1000.0, 700.0);
+
+        let mut loading_scene = Scene::default();
+        panel.draw(area, &mut loading_scene, &theme);
+        assert!(!panel.damaged());
+        let loading_texts: Vec<&str> = loading_scene
+            .prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(loading_texts.contains(&"cargando…"));
+        assert!(!loading_texts.contains(&"claude-sonnet-4-6"));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while wakes.load(Ordering::SeqCst) == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for index wake"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        let sync = Event::Bus(BusEvent {
+            name: "app.sync".into(),
+            payload: Value::Null,
+        });
+        let mut ev_cx = Ctx::new(None, true, Waker::new(|| {}));
+        panel.on_event(&sync, &mut ev_cx);
+        assert!(panel.damaged());
+
+        let mut data_scene = Scene::default();
+        panel.draw(area, &mut data_scene, &theme);
+        assert!(!panel.damaged());
+        let data_texts: Vec<&str> = data_scene
+            .prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(data_texts.contains(&"claude-sonnet-4-6"));
+        assert!(data_texts.contains(&"Claude Code"));
+        assert!(!data_texts.contains(&"cargando…"));
+        assert!(cache.exists());
+
+        panel.on_event(&sync, &mut ev_cx);
+        assert!(!panel.damaged());
     }
 }
