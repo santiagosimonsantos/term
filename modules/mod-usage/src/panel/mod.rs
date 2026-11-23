@@ -1,6 +1,7 @@
 pub mod aggregate;
 mod render;
-pub mod synthetic;
+#[cfg(test)]
+mod synthetic;
 
 use std::sync::Arc;
 
@@ -50,6 +51,11 @@ impl UsagePanel {
         }
     }
 
+    pub fn empty(metrics: TextMetrics) -> Self {
+        Self::new(Box::new(StaticSource(UsageStats::default())), metrics)
+    }
+
+    #[cfg(test)]
     pub fn with_synthetic(metrics: TextMetrics) -> Self {
         Self::new(
             Box::new(StaticSource(synthetic::synthetic_stats())),
@@ -225,11 +231,10 @@ mod tests {
             "ui.tab.fg",
             "ui.tab.active_fg",
             "agents.state.working",
-            "usage.ok",
-            "usage.warn",
-            "usage.over",
             "chart.input",
             "chart.output",
+            "chart.up",
+            "chart.down",
             "provider.anthropic",
             "provider.openai",
             "provider.google",
@@ -463,17 +468,102 @@ mod tests {
             }
         }
 
-        let mut empty = UsagePanel::new(
-            Box::new(StaticSource(UsageStats {
-                today: 20_780,
-                rows: Arc::from(vec![]),
-            })),
-            TextMetrics::new(8.0, 16.0),
-        );
+        let mut empty = UsagePanel::empty(TextMetrics::new(8.0, 16.0));
         let mut empty_scene = Scene::default();
         empty.draw(Rect::new(0.0, 0.0, 1000.0, 700.0), &mut empty_scene, &theme);
         let texts = scene_texts(&empty_scene);
         assert!(texts.contains(&"Agent usage"));
-        assert!(texts.contains(&"—"));
+        assert!(texts.contains(&"sin datos"));
+    }
+
+    #[test]
+    fn previous_zero_renders_nuevo_badge() {
+        let stats = UsageStats {
+            today: 20_780,
+            rows: Arc::from(vec![Row {
+                day: 20_780,
+                hour: 10,
+                weekday: 0,
+                agent: Agent::Claude,
+                account: None,
+                model: "claude-opus-4-6".into(),
+                input: Some(50_000),
+                cached_input: Some(25_000),
+                output: Some(5_000),
+                turns: 4,
+                tasks: 1,
+                agent_secs: 600,
+            }]),
+        };
+        let mut panel = UsagePanel::new(Box::new(StaticSource(stats)), TextMetrics::new(8.0, 16.0));
+        let theme = test_theme();
+        let mut scene = Scene::default();
+        panel.draw(Rect::new(0.0, 0.0, 841.0, 677.0), &mut scene, &theme);
+        let texts = scene_texts(&scene);
+        assert!(texts.contains(&"nuevo"));
+    }
+
+    #[test]
+    fn no_text_overlap_or_bad_truncation_at_841x677_and_1600x900() {
+        let theme = test_theme();
+        for (area, metrics) in [
+            (
+                Rect::new(0.0, 0.0, 841.0, 677.0),
+                TextMetrics::new(8.0, 16.0),
+            ),
+            (
+                Rect::new(0.0, 0.0, 841.0, 677.0),
+                TextMetrics::new(8.4, 16.8),
+            ),
+            (
+                Rect::new(0.0, 0.0, 1600.0, 900.0),
+                TextMetrics::new(8.4, 16.8),
+            ),
+        ] {
+            let mut panel = UsagePanel::with_synthetic(metrics);
+            let mut scene = Scene::default();
+            panel.draw(area, &mut scene, &theme);
+
+            let texts = scene_texts(&scene);
+            assert!(
+                texts.contains(&"esc"),
+                "esc missing or truncated at {area:?}: {texts:?}"
+            );
+            assert!(texts.contains(&"18"), "hour 18 missing at {area:?}");
+            assert!(texts.contains(&"less"), "less missing at {area:?}");
+            assert!(texts.contains(&"more"), "more missing at {area:?}");
+            assert!(
+                texts.iter().any(|t| t.contains("/day")),
+                "tokens/day summary truncated at {area:?}: {texts:?}"
+            );
+
+            let boxes: Vec<(Rect, &str)> = scene
+                .prims
+                .iter()
+                .filter_map(|p| match p {
+                    Prim::Text { pos, text, style } => {
+                        let scale = style.size / metrics.font_size();
+                        let w = text.chars().count() as f32 * metrics.cell_width * scale;
+                        let h = metrics.cell_height * scale;
+                        Some((Rect::new(pos.x, pos.y, w, h), text.as_str()))
+                    }
+                    _ => None,
+                })
+                .collect();
+
+            for i in 0..boxes.len() {
+                for j in (i + 1)..boxes.len() {
+                    let inter = boxes[i].0.intersect(&boxes[j].0);
+                    assert!(
+                        inter.w <= 0.5 || inter.h <= 0.5,
+                        "text overlap at {area:?} ({metrics:?}): {:?} {:?} vs {:?} {:?}",
+                        boxes[i].1,
+                        boxes[i].0,
+                        boxes[j].1,
+                        boxes[j].0
+                    );
+                }
+            }
+        }
     }
 }

@@ -6,7 +6,7 @@ use term_widgets::{
 };
 
 use super::aggregate::{
-    Period, UsageAggregate, agent_label, format_compact, format_date_range, format_delta,
+    Delta, Period, UsageAggregate, agent_label, format_compact, format_date_range, format_delta,
     format_duration, format_opt_compact, format_peak, format_short_date,
 };
 use crate::stats::Agent;
@@ -25,6 +25,15 @@ pub struct HitRect {
     pub target: HitTarget,
 }
 
+struct DrawCtx<'a> {
+    root: Rect,
+    theme: &'a Theme,
+    metrics: TextMetrics,
+    agg: &'a UsageAggregate,
+    period: Period,
+    agent_filter: Option<Agent>,
+}
+
 pub fn draw_panel(
     scene: &mut Scene,
     area: Rect,
@@ -38,6 +47,15 @@ pub fn draw_panel(
     if area.w <= 0.0 || area.h <= 0.0 {
         return hits;
     }
+
+    let cx = DrawCtx {
+        root: area,
+        theme,
+        metrics,
+        agg,
+        period,
+        agent_filter,
+    };
 
     scene.clipped(area, |scene| {
         scene.rect(area, theme.color("ui.bg"));
@@ -55,17 +73,7 @@ pub fn draw_panel(
 
         let header_h = (metrics.cell_height * 2.4).clamp(32.0, 48.0).min(inner.h);
         let header_rect = Rect::new(inner.x, inner.y, inner.w, header_h);
-        draw_header(
-            scene,
-            area,
-            header_rect,
-            theme,
-            metrics,
-            agg,
-            period,
-            agent_filter,
-            &mut hits,
-        );
+        draw_header(scene, &cx, header_rect, &mut hits);
 
         let body_y = header_rect.y + header_rect.h + gap;
         let body_h = (inner.y + inner.h - body_y).max(0.0);
@@ -73,9 +81,14 @@ pub fn draw_panel(
             return;
         }
 
+        if agg.is_empty {
+            draw_empty_body(scene, &cx, Rect::new(inner.x, body_y, inner.w, body_h));
+            return;
+        }
+
         let kpi_h = ((body_h - gap * 2.0) * 0.23).clamp(76.0, 148.0).min(body_h);
         let row1 = Rect::new(inner.x, body_y, inner.w, kpi_h);
-        draw_kpi_row(scene, row1, gap, theme, metrics, agg);
+        draw_kpi_row(scene, &cx, row1, gap);
 
         let rem_y = row1.y + row1.h + gap;
         let rem_h = (inner.y + inner.h - rem_y).max(0.0);
@@ -83,23 +96,15 @@ pub fn draw_panel(
             return;
         }
 
-        let charts_h = ((rem_h - gap) * 0.48).max(0.0);
+        let charts_h = ((rem_h - gap) * 0.50).max(0.0);
         let row2 = Rect::new(inner.x, rem_y, inner.w, charts_h);
         let left_w = ((row2.w - gap) * 0.54).max(0.0);
         let right_w = (row2.w - gap - left_w).max(0.0);
-        draw_tokens_by_day(
-            scene,
-            Rect::new(row2.x, row2.y, left_w, row2.h),
-            theme,
-            metrics,
-            agg,
-        );
+        draw_tokens_by_day(scene, &cx, Rect::new(row2.x, row2.y, left_w, row2.h));
         draw_when_they_work(
             scene,
+            &cx,
             Rect::new(row2.x + left_w + gap, row2.y, right_w, row2.h),
-            theme,
-            metrics,
-            agg,
         );
 
         let row3_y = row2.y + row2.h + gap;
@@ -108,26 +113,16 @@ pub fn draw_panel(
             return;
         }
         let half_w = ((inner.w - gap) * 0.5).max(0.0);
-        draw_models_card(
-            scene,
-            Rect::new(inner.x, row3_y, half_w, row3_h),
-            theme,
-            metrics,
-            agg,
-        );
+        draw_models_card(scene, &cx, Rect::new(inner.x, row3_y, half_w, row3_h));
         draw_agents_card(
             scene,
-            area,
+            &cx,
             Rect::new(
                 inner.x + half_w + gap,
                 row3_y,
                 inner.w - half_w - gap,
                 row3_h,
             ),
-            theme,
-            metrics,
-            agg,
-            agent_filter,
             &mut hits,
         );
     });
@@ -135,20 +130,34 @@ pub fn draw_panel(
     hits
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_header(
-    scene: &mut Scene,
-    root: Rect,
-    rect: Rect,
-    theme: &Theme,
-    metrics: TextMetrics,
-    agg: &UsageAggregate,
-    period: Period,
-    agent_filter: Option<Agent>,
-    hits: &mut Vec<HitRect>,
-) {
+fn draw_empty_body(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect) {
+    let inner = draw_card(scene, rect, cx.theme, cx.metrics, &Card { title: None });
+    if inner.w <= 0.0 || inner.h < cx.metrics.cell_height {
+        return;
+    }
+    let msg = "sin datos";
+    let w = cx.metrics.text_width(msg).min(inner.w);
+    let x = inner.x + ((inner.w - w) * 0.5).max(0.0);
+    let y = inner.y + ((inner.h - cx.metrics.cell_height) * 0.5).max(0.0);
+    draw_text_line(
+        scene,
+        Point::new(x, y),
+        inner.w,
+        cx.metrics.cell_width,
+        msg,
+        style(
+            cx.metrics.font_size(),
+            Weight::Regular,
+            cx.theme.color("ui.muted"),
+        ),
+    );
+}
+
+fn draw_header(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect, hits: &mut Vec<HitRect>) {
+    let metrics = cx.metrics;
+    let badge_pad = (metrics.cell_width * 0.75).max(4.0);
     let esc_w = if rect.w >= 480.0 {
-        (metrics.text_width("esc") + metrics.cell_width * 1.8).min(56.0)
+        (metrics.text_width("esc") + badge_pad * 2.0 + 2.0).ceil()
     } else {
         0.0
     };
@@ -160,24 +169,28 @@ fn draw_header(
     let title_max_w = (rect.w - controls_w - 12.0).max(0.0);
 
     let title_size = (metrics.font_size() * 1.25).min(22.0);
+    let title_scale = title_size / metrics.font_size();
+    let title_h = metrics.cell_height * title_scale;
     draw_text_line(
         scene,
         Point::new(rect.x, rect.y),
         title_max_w,
-        metrics.cell_width * (title_size / metrics.font_size()),
+        metrics.cell_width * title_scale,
         "Agent usage",
-        style(title_size, Weight::Bold, theme.color("ui.fg")),
+        style(title_size, Weight::Bold, cx.theme.color("ui.fg")),
     );
 
-    let mut subtitle = format_date_range(agg.start_day, agg.end_day);
-    if let Some(agent) = agent_filter {
-        subtitle.push_str(" · ");
-        subtitle.push_str(agent_label(agent));
-    }
-    let sub_y = rect.y
-        + (metrics.cell_height * 1.25)
-            .min(rect.h - metrics.cell_height)
-            .max(0.0);
+    let subtitle = if cx.agg.is_empty {
+        "sin datos".into()
+    } else {
+        let mut s = format_date_range(cx.agg.start_day, cx.agg.end_day);
+        if let Some(agent) = cx.agent_filter {
+            s.push_str(" · ");
+            s.push_str(agent_label(agent));
+        }
+        s
+    };
+    let sub_y = rect.y + title_h + 1.0;
     if sub_y + metrics.cell_height <= rect.y + rect.h + 2.0 {
         draw_text_line(
             scene,
@@ -188,7 +201,7 @@ fn draw_header(
             style(
                 metrics.font_size(),
                 Weight::Regular,
-                theme.color("ui.muted"),
+                cx.theme.color("ui.muted"),
             ),
         );
     }
@@ -201,21 +214,21 @@ fn draw_header(
             .iter()
             .map(|&p| Button {
                 label: p.label(),
-                active: p == period,
-                focused: p == period,
+                active: p == cx.period,
+                focused: p == cx.period,
             })
             .collect();
         let tab_hits = draw_tab_strip(
             scene,
             Rect::new(strip_x, ctrl_y, strip_w, ctrl_h),
-            theme,
+            cx.theme,
             metrics,
             &tabs,
         );
         for (hit_rect, idx) in tab_hits {
             if let Some(&p) = Period::ALL.get(idx) {
                 hits.push(HitRect {
-                    rect: to_local(root, hit_rect),
+                    rect: to_local(cx.root, hit_rect),
                     target: HitTarget::Period(p),
                 });
             }
@@ -226,21 +239,16 @@ fn draw_header(
         draw_badge(
             scene,
             Rect::new(strip_x + strip_w + esc_gap, ctrl_y, esc_w, ctrl_h),
-            theme,
+            cx.theme,
             metrics,
             &Badge { text: "esc" },
         );
     }
 }
 
-fn draw_kpi_row(
-    scene: &mut Scene,
-    row: Rect,
-    gap: f32,
-    theme: &Theme,
-    metrics: TextMetrics,
-    agg: &UsageAggregate,
-) {
+fn draw_kpi_row(scene: &mut Scene, cx: &DrawCtx<'_>, row: Rect, gap: f32) {
+    let metrics = cx.metrics;
+    let agg = cx.agg;
     let card_w = ((row.w - gap * 3.0) / 4.0).max(0.0);
     if card_w < 24.0 {
         return;
@@ -266,7 +274,7 @@ fn draw_kpi_row(
     struct KpiSpec<'a> {
         title: &'a str,
         value: &'a str,
-        delta: Option<i32>,
+        delta: Option<Delta>,
         sub: &'a str,
         series: &'a [f32],
         bar_tok: &'a str,
@@ -295,7 +303,7 @@ fn draw_kpi_row(
             delta: agg.tasks_delta,
             sub: &tasks_sub,
             series: &agg.daily_tasks,
-            bar_tok: "usage.ok",
+            bar_tok: "chart.up",
         },
         KpiSpec {
             title: "AGENT TIME",
@@ -318,7 +326,7 @@ fn draw_kpi_row(
         let inner = draw_card(
             scene,
             card_rect,
-            theme,
+            cx.theme,
             metrics,
             &Card {
                 title: Some(spec.title),
@@ -329,37 +337,43 @@ fn draw_kpi_row(
         }
 
         let big_size = (metrics.font_size() * 1.65).clamp(metrics.font_size(), 28.0);
-        let big_h = (metrics.cell_height * (big_size / metrics.font_size())).min(inner.h);
-        let big_cw = metrics.cell_width * (big_size / metrics.font_size());
+        let big_scale = big_size / metrics.font_size();
+        let big_h = (metrics.cell_height * big_scale).min(inner.h);
+        let big_cw = metrics.cell_width * big_scale;
 
         let mut val_max_w = inner.w;
         if let Some(d) = spec.delta {
             let text = format_delta(d);
-            let pill_w = (metrics.text_width(&text) + metrics.cell_width * 1.2).min(inner.w * 0.42);
+            let pad_x = (metrics.cell_width * 0.5).max(3.0);
+            let pill_w = (metrics.text_width(&text) + pad_x * 2.0 + 1.0).min(inner.w * 0.50);
             let pill_h = (metrics.cell_height + 2.0).min(big_h);
             let pill_x = inner.x + (inner.w - pill_w).max(0.0);
             let pill_y = inner.y + ((big_h - pill_h) * 0.5).max(0.0);
-            let tone = if d >= 0 { "usage.ok" } else { "usage.over" };
+            let tone = match d {
+                Delta::New => "chart.up",
+                Delta::Pct(v) if v >= 0 => "chart.up",
+                Delta::Pct(_) => "chart.down",
+            };
             scene.push(Prim::Rect {
                 rect: Rect::new(pill_x, pill_y, pill_w, pill_h),
-                fill: theme.color("ui.bg"),
+                fill: cx.theme.color("ui.bg"),
                 radius: pill_h * 0.4,
                 border: Some(Border {
                     width: 1.0,
-                    color: theme.color(tone),
+                    color: cx.theme.color(tone),
                 }),
             });
-            let pad_x = (metrics.cell_width * 0.5).min(pill_w * 0.2);
+            let inner_pad = pad_x.min(pill_w * 0.2);
             draw_text_line(
                 scene,
                 Point::new(
-                    pill_x + pad_x,
+                    pill_x + inner_pad,
                     pill_y + ((pill_h - metrics.cell_height) * 0.5).max(0.0),
                 ),
-                (pill_w - pad_x * 2.0).max(0.0),
+                (pill_w - inner_pad * 2.0).max(0.0),
                 metrics.cell_width,
                 &text,
-                style(metrics.font_size(), Weight::Medium, theme.color(tone)),
+                style(metrics.font_size(), Weight::Medium, cx.theme.color(tone)),
             );
             val_max_w = (inner.w - pill_w - 6.0).max(0.0);
         }
@@ -370,7 +384,7 @@ fn draw_kpi_row(
             val_max_w,
             big_cw,
             spec.value,
-            style(big_size, Weight::Bold, theme.color("widget.stat.value")),
+            style(big_size, Weight::Bold, cx.theme.color("widget.stat.value")),
         );
 
         let sub_y = inner.y + big_h + 2.0;
@@ -384,7 +398,7 @@ fn draw_kpi_row(
                 style(
                     metrics.font_size(),
                     Weight::Regular,
-                    theme.color("widget.stat.label"),
+                    cx.theme.color("widget.stat.label"),
                 ),
             );
         }
@@ -395,7 +409,7 @@ fn draw_kpi_row(
             draw_mini_bars(
                 scene,
                 Rect::new(inner.x, bars_y, inner.w, bars_h),
-                theme,
+                cx.theme,
                 &MiniBars {
                     values: spec.series,
                     color_token: spec.bar_tok,
@@ -405,28 +419,35 @@ fn draw_kpi_row(
     }
 }
 
-fn draw_tokens_by_day(
-    scene: &mut Scene,
-    rect: Rect,
-    theme: &Theme,
-    metrics: TextMetrics,
-    agg: &UsageAggregate,
-) {
-    let inner = draw_card(scene, rect, theme, metrics, &Card { title: None });
+fn draw_tokens_by_day(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect) {
+    let metrics = cx.metrics;
+    let agg = cx.agg;
+    let inner = draw_card(scene, rect, cx.theme, metrics, &Card { title: None });
     if inner.w <= 0.0 || inner.h <= 0.0 {
         return;
     }
 
+    let title = "TOKENS BY DAY";
+    let avail = header_right_budget(inner.w, metrics, title);
     let summary = match agg.avg_tokens_per_day {
-        Some(avg) => format!(
-            "{} of {} days with agents · {}/day",
-            agg.active_days,
-            agg.total_days,
-            format_compact(avg)
-        ),
-        None => format!("{} of {} days with agents", agg.active_days, agg.total_days),
+        Some(avg) => {
+            let avg_s = format_compact(avg);
+            let full = format!(
+                "{} of {} days with agents · {avg_s}/day",
+                agg.active_days, agg.total_days
+            );
+            let compact = format!("{}/{} days · {avg_s}/day", agg.active_days, agg.total_days);
+            let short = format!("{avg_s}/day");
+            pick_fitting(&[full, compact, short], avail, metrics)
+        }
+        None => {
+            let full = format!("{} of {} days with agents", agg.active_days, agg.total_days);
+            let compact = format!("{}/{} days", agg.active_days, agg.total_days);
+            let short = format!("{}/{}d", agg.active_days, agg.total_days);
+            pick_fitting(&[full, compact, short], avail, metrics)
+        }
     };
-    let body = draw_card_header(scene, inner, theme, metrics, "TOKENS BY DAY", &summary);
+    let body = draw_card_header(scene, inner, cx.theme, metrics, title, &summary);
     if body.w < 20.0 || body.h < 20.0 {
         return;
     }
@@ -460,26 +481,28 @@ fn draw_tokens_by_day(
             style(
                 metrics.font_size(),
                 Weight::Regular,
-                theme.color("ui.muted"),
+                cx.theme.color("ui.muted"),
             ),
         );
         let bot_y = (plot.y + plot.h - metrics.cell_height).max(plot.y);
-        draw_text_line(
-            scene,
-            Point::new(body.x, bot_y),
-            (axis_w - 4.0).max(0.0),
-            metrics.cell_width,
-            &bot_label,
-            style(
-                metrics.font_size(),
-                Weight::Regular,
-                theme.color("chart.output"),
-            ),
-        );
+        if bot_y >= plot.y + metrics.cell_height + 1.0 {
+            draw_text_line(
+                scene,
+                Point::new(body.x, bot_y),
+                (axis_w - 4.0).max(0.0),
+                metrics.cell_width,
+                &bot_label,
+                style(
+                    metrics.font_size(),
+                    Weight::Regular,
+                    cx.theme.color("chart.output"),
+                ),
+            );
+        }
         draw_bidir_bars(
             scene,
             plot,
-            theme,
+            cx.theme,
             &BiDirBars {
                 up: &agg.daily_input,
                 down: &agg.daily_output,
@@ -494,7 +517,7 @@ fn draw_tokens_by_day(
         let muted = style(
             metrics.font_size(),
             Weight::Regular,
-            theme.color("ui.muted"),
+            cx.theme.color("ui.muted"),
         );
         let start_w = metrics.text_width(&start_s);
         let end_w = metrics.text_width("today");
@@ -531,30 +554,42 @@ fn draw_tokens_by_day(
     }
 }
 
-fn draw_when_they_work(
-    scene: &mut Scene,
-    rect: Rect,
-    theme: &Theme,
-    metrics: TextMetrics,
-    agg: &UsageAggregate,
-) {
-    let inner = draw_card(scene, rect, theme, metrics, &Card { title: None });
+fn draw_when_they_work(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect) {
+    let metrics = cx.metrics;
+    let agg = cx.agg;
+    let inner = draw_card(scene, rect, cx.theme, metrics, &Card { title: None });
     if inner.w <= 0.0 || inner.h <= 0.0 {
         return;
     }
 
-    let peak_text = format_peak(agg.peak_slot);
-    let body = draw_card_header(scene, inner, theme, metrics, "WHEN THEY WORK", &peak_text);
+    let title = "WHEN THEY WORK";
+    let avail = header_right_budget(inner.w, metrics, title);
+    let peak_full = format_peak(agg.peak_slot);
+    let peak_short = peak_full.replace("most active ", "");
+    let peak_text = pick_fitting(&[peak_full, peak_short], avail, metrics);
+    let body = draw_card_header(scene, inner, cx.theme, metrics, title, &peak_text);
     if body.w < 24.0 || body.h < 24.0 {
         return;
     }
 
     let day_col_w = (metrics.cell_width * 2.2).min(body.w * 0.15);
-    let footer_h = (metrics.cell_height + 4.0).min(body.h * 0.3);
+    let grid_w = (body.w - day_col_w).max(0.0);
+    let sq = 8.0f32.min(metrics.cell_height * 0.65);
+    let legend_w =
+        metrics.text_width("less") + 5.0 + (sq + 3.0) * 4.0 + 2.0 + metrics.text_width("more");
+    let h18_right = (18.0 / 24.0) * grid_w + metrics.text_width("18");
+    let single_line_footer = grid_w >= legend_w && (grid_w - legend_w) >= h18_right + 8.0;
+    let two_line_footer =
+        !single_line_footer && grid_w >= legend_w && body.h >= metrics.cell_height * 2.0 + 46.0;
+    let footer_h = if two_line_footer {
+        metrics.cell_height * 2.0 + 4.0
+    } else {
+        (metrics.cell_height + 4.0).min(body.h * 0.3)
+    };
     let grid = Rect::new(
         body.x + day_col_w,
         body.y + 2.0,
-        (body.w - day_col_w).max(0.0),
+        grid_w,
         (body.h - footer_h - 4.0).max(0.0),
     );
 
@@ -562,7 +597,7 @@ fn draw_when_they_work(
         draw_heatmap(
             scene,
             grid,
-            theme,
+            cx.theme,
             &Heatmap {
                 cols: 24,
                 rows: 7,
@@ -571,21 +606,20 @@ fn draw_when_they_work(
         );
 
         let cell_h = ((grid.h - 4.0 * 6.0) / 7.0).floor().max(1.0);
-        let muted = style(
-            metrics.font_size(),
-            Weight::Regular,
-            theme.color("ui.muted"),
-        );
+        let row_step = cell_h + 4.0;
+        let letter_scale = ((row_step - 1.0) / metrics.cell_height).clamp(0.55, 1.0);
+        let letter_size = metrics.font_size() * letter_scale;
+        let letter_h = metrics.cell_height * letter_scale;
+        let letter_cw = metrics.cell_width * letter_scale;
+        let muted = style(letter_size, Weight::Regular, cx.theme.color("ui.muted"));
         for (r, letter) in WEEKDAY_LETTERS.iter().enumerate() {
-            let y = grid.y
-                + r as f32 * (cell_h + 4.0)
-                + ((cell_h - metrics.cell_height) * 0.5).max(0.0);
-            if y + metrics.cell_height <= grid.y + grid.h + 4.0 {
+            let y = grid.y + r as f32 * row_step + ((cell_h - letter_h) * 0.5).max(0.0);
+            if y + letter_h <= grid.y + grid.h + 4.0 {
                 draw_text_line(
                     scene,
                     Point::new(body.x, y),
                     day_col_w,
-                    metrics.cell_width,
+                    letter_cw,
                     letter,
                     muted.clone(),
                 );
@@ -593,40 +627,52 @@ fn draw_when_they_work(
         }
     }
 
-    let foot_y = body.y + body.h - metrics.cell_height;
-    if foot_y >= grid.y + grid.h && grid.w >= 48.0 {
+    let hours_y = if two_line_footer {
+        body.y + body.h - metrics.cell_height * 2.0 - 2.0
+    } else {
+        body.y + body.h - metrics.cell_height
+    };
+    if hours_y >= grid.y + grid.h && grid.w >= 48.0 {
         let muted = style(
             metrics.font_size(),
             Weight::Regular,
-            theme.color("ui.muted"),
+            cx.theme.color("ui.muted"),
         );
         for hour in [0usize, 6, 12, 18] {
             let x = grid.x + (hour as f32 / 24.0) * grid.w;
             let label = hour.to_string();
-            draw_text_line(
-                scene,
-                Point::new(x, foot_y),
-                metrics.cell_width * 3.0,
-                metrics.cell_width,
-                &label,
-                muted.clone(),
-            );
+            let lw = metrics.text_width(&label);
+            if x + lw <= grid.x + grid.w + 1.0 {
+                draw_text_line(
+                    scene,
+                    Point::new(x, hours_y),
+                    lw + 1.0,
+                    metrics.cell_width,
+                    &label,
+                    muted.clone(),
+                );
+            }
         }
 
-        let sq = 8.0f32.min(metrics.cell_height * 0.65);
-        let legend_w = metrics.text_width("less") + metrics.text_width("more") + sq * 4.0 + 22.0;
-        if grid.w > legend_w + metrics.cell_width * 10.0 {
+        let legend_y = if two_line_footer {
+            Some(body.y + body.h - metrics.cell_height)
+        } else if single_line_footer {
+            Some(hours_y)
+        } else {
+            None
+        };
+        if let Some(ly) = legend_y {
             let mut lx = grid.x + grid.w - legend_w;
             draw_text_line(
                 scene,
-                Point::new(lx, foot_y),
-                metrics.text_width("less"),
+                Point::new(lx, ly),
+                metrics.text_width("less") + 1.0,
                 metrics.cell_width,
                 "less",
                 muted.clone(),
             );
             lx += metrics.text_width("less") + 5.0;
-            let sy = foot_y + ((metrics.cell_height - sq) * 0.5).max(0.0);
+            let sy = ly + ((metrics.cell_height - sq) * 0.5).max(0.0);
             for tok in [
                 "widget.heatmap.empty",
                 "widget.heatmap.low",
@@ -635,7 +681,7 @@ fn draw_when_they_work(
             ] {
                 scene.push(Prim::Rect {
                     rect: Rect::new(lx, sy, sq, sq),
-                    fill: theme.color(tok),
+                    fill: cx.theme.color(tok),
                     radius: 2.0,
                     border: None,
                 });
@@ -644,8 +690,8 @@ fn draw_when_they_work(
             lx += 2.0;
             draw_text_line(
                 scene,
-                Point::new(lx, foot_y),
-                metrics.text_width("more"),
+                Point::new(lx, ly),
+                metrics.text_width("more") + 1.0,
                 metrics.cell_width,
                 "more",
                 muted,
@@ -654,20 +700,16 @@ fn draw_when_they_work(
     }
 }
 
-fn draw_models_card(
-    scene: &mut Scene,
-    rect: Rect,
-    theme: &Theme,
-    metrics: TextMetrics,
-    agg: &UsageAggregate,
-) {
-    let inner = draw_card(scene, rect, theme, metrics, &Card { title: None });
+fn draw_models_card(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect) {
+    let metrics = cx.metrics;
+    let agg = cx.agg;
+    let inner = draw_card(scene, rect, cx.theme, metrics, &Card { title: None });
     if inner.w <= 0.0 || inner.h <= 0.0 {
         return;
     }
 
     let count_text = format!("{} models", agg.total_models);
-    let body = draw_card_header(scene, inner, theme, metrics, "MODELS", &count_text);
+    let body = draw_card_header(scene, inner, cx.theme, metrics, "MODELS", &count_text);
     if body.w < 40.0 || body.h < 24.0 {
         return;
     }
@@ -682,7 +724,12 @@ fn draw_models_card(
             color_token: p.provider.token(),
         })
         .collect();
-    draw_stacked_bar(scene, Rect::new(body.x, y, body.w, bar_h), theme, &segments);
+    draw_stacked_bar(
+        scene,
+        Rect::new(body.x, y, body.w, bar_h),
+        cx.theme,
+        &segments,
+    );
     y += bar_h + 6.0;
 
     if y + metrics.cell_height <= body.y + body.h && !agg.providers.is_empty() {
@@ -697,7 +744,7 @@ fn draw_models_card(
             }
             scene.push(Prim::Rect {
                 rect: Rect::new(lx, dot_y, dot_sz, dot_sz),
-                fill: theme.color(p.provider.token()),
+                fill: cx.theme.color(p.provider.token()),
                 radius: dot_sz * 0.5,
                 border: None,
             });
@@ -711,7 +758,7 @@ fn draw_models_card(
                 style(
                     metrics.font_size(),
                     Weight::Regular,
-                    theme.color("ui.muted"),
+                    cx.theme.color("ui.muted"),
                 ),
             );
             lx += metrics.text_width(&label) + 12.0;
@@ -725,7 +772,7 @@ fn draw_models_card(
         let hdr = style(
             metrics.font_size(),
             Weight::Medium,
-            theme.color("widget.table.header"),
+            cx.theme.color("widget.table.header"),
         );
         draw_right_aligned(
             scene,
@@ -759,7 +806,7 @@ fn draw_models_card(
             from: Point::new(body.x, y),
             to: Point::new(body.x + body.w, y),
             width: 1.0,
-            color: theme.color("widget.table.divider"),
+            color: cx.theme.color("widget.table.divider"),
         });
         y += 4.0;
     }
@@ -779,7 +826,7 @@ fn draw_models_card(
             let fill_w = (name_w * ratio).max(4.0);
             scene.push(Prim::Rect {
                 rect: Rect::new(body.x, y + 1.0, fill_w, row_h - 3.0),
-                fill: theme.color("ui.bg"),
+                fill: cx.theme.color("ui.bg"),
                 radius: 3.0,
                 border: None,
             });
@@ -790,7 +837,7 @@ fn draw_models_card(
         if !m.is_more && name_w > 16.0 {
             scene.push(Prim::Rect {
                 rect: Rect::new(nx, y + ((row_h - dot_sz) * 0.5).max(0.0), dot_sz, dot_sz),
-                fill: theme.color(m.provider.token()),
+                fill: cx.theme.color(m.provider.token()),
                 radius: dot_sz * 0.5,
                 border: None,
             });
@@ -801,7 +848,7 @@ fn draw_models_card(
         } else {
             "widget.table.fg"
         };
-        let row_style = style(metrics.font_size(), Weight::Regular, theme.color(fg_tok));
+        let row_style = style(metrics.font_size(), Weight::Regular, cx.theme.color(fg_tok));
         draw_text_line(
             scene,
             Point::new(nx, ty),
@@ -841,35 +888,40 @@ fn draw_models_card(
             style(
                 metrics.font_size(),
                 Weight::Regular,
-                theme.color("ui.muted"),
+                cx.theme.color("ui.muted"),
             ),
         );
         y += row_h;
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_agents_card(
-    scene: &mut Scene,
-    root: Rect,
-    rect: Rect,
-    theme: &Theme,
-    metrics: TextMetrics,
-    agg: &UsageAggregate,
-    agent_filter: Option<Agent>,
-    hits: &mut Vec<HitRect>,
-) {
-    let inner = draw_card(scene, rect, theme, metrics, &Card { title: None });
+fn draw_agents_card(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect, hits: &mut Vec<HitRect>) {
+    let metrics = cx.metrics;
+    let agg = cx.agg;
+    let inner = draw_card(scene, rect, cx.theme, metrics, &Card { title: None });
     if inner.w <= 0.0 || inner.h <= 0.0 {
         return;
     }
 
-    let hint = if agent_filter.is_some() {
-        "click again to show all"
+    let title = "AGENTS";
+    let avail = header_right_budget(inner.w, metrics, title);
+    let hint = if cx.agent_filter.is_some() {
+        pick_fitting(
+            &["click again to show all".into(), "click to clear".into()],
+            avail,
+            metrics,
+        )
     } else {
-        "click one to see only its usage"
+        pick_fitting(
+            &[
+                "click one to see only its usage".into(),
+                "click to filter".into(),
+            ],
+            avail,
+            metrics,
+        )
     };
-    let body = draw_card_header(scene, inner, theme, metrics, "AGENTS", hint);
+    let body = draw_card_header(scene, inner, cx.theme, metrics, title, &hint);
     if body.w < 40.0 || body.h < 24.0 {
         return;
     }
@@ -882,7 +934,7 @@ fn draw_agents_card(
         let hdr = style(
             metrics.font_size(),
             Weight::Medium,
-            theme.color("widget.table.header"),
+            cx.theme.color("widget.table.header"),
         );
         draw_right_aligned(
             scene,
@@ -916,7 +968,7 @@ fn draw_agents_card(
             from: Point::new(body.x, y),
             to: Point::new(body.x + body.w, y),
             width: 1.0,
-            color: theme.color("widget.table.divider"),
+            color: cx.theme.color("widget.table.divider"),
         });
         y += 6.0;
     }
@@ -930,11 +982,11 @@ fn draw_agents_card(
         if a.selected {
             scene.push(Prim::Rect {
                 rect: row_rect,
-                fill: theme.color("widget.list.selected_bg"),
+                fill: cx.theme.color("widget.list.selected_bg"),
                 radius: 5.0,
                 border: Some(Border {
                     width: 1.0,
-                    color: theme.color("ui.border.focus"),
+                    color: cx.theme.color("ui.border.focus"),
                 }),
             });
         }
@@ -959,7 +1011,7 @@ fn draw_agents_card(
                 dot_sz,
                 dot_sz,
             ),
-            fill: theme.color(dot_tok),
+            fill: cx.theme.color(dot_tok),
             radius: dot_sz * 0.5,
             border: None,
         });
@@ -970,12 +1022,13 @@ fn draw_agents_card(
             } else {
                 Weight::Regular
             },
-            theme.color(name_tok),
+            cx.theme.color(name_tok),
         );
+        let text_x = nx + dot_sz + 8.0;
         draw_text_line(
             scene,
-            Point::new(nx + dot_sz + 8.0, ty),
-            (name_w - dot_sz - 16.0).max(0.0),
+            Point::new(text_x, ty),
+            (body.x + name_w - text_x - 4.0).max(0.0),
             metrics.cell_width,
             a.label,
             row_style.clone(),
@@ -1012,16 +1065,30 @@ fn draw_agents_card(
             style(
                 metrics.font_size(),
                 Weight::Regular,
-                theme.color("ui.muted"),
+                cx.theme.color("ui.muted"),
             ),
         );
 
         hits.push(HitRect {
-            rect: to_local(root, row_rect),
+            rect: to_local(cx.root, row_rect),
             target: HitTarget::Agent(a.agent),
         });
         y += row_h;
     }
+}
+
+fn header_right_budget(inner_w: f32, metrics: TextMetrics, title: &str) -> f32 {
+    let title_w = metrics.text_width(title).min(inner_w * 0.55);
+    (inner_w - title_w - 8.0).max(0.0)
+}
+
+fn pick_fitting(candidates: &[String], max_w: f32, metrics: TextMetrics) -> String {
+    for c in candidates {
+        if metrics.text_width(c) <= max_w + 1e-3 {
+            return c.clone();
+        }
+    }
+    candidates.last().cloned().unwrap_or_default()
 }
 
 fn draw_card_header(
@@ -1054,7 +1121,7 @@ fn draw_card_header(
         let rw = fitted.chars().count() as f32 * metrics.cell_width;
         scene.text(
             Point::new(
-                (inner.x + inner.w - rw).max(inner.x + title_w + 4.0),
+                (inner.x + inner.w - rw).max(inner.x + title_w + 8.0),
                 inner.y,
             ),
             fitted,

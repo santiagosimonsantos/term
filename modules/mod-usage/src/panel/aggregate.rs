@@ -140,8 +140,15 @@ pub struct AgentRow {
     pub selected: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delta {
+    Pct(i32),
+    New,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct UsageAggregate {
+    pub is_empty: bool,
     pub start_day: i32,
     pub end_day: i32,
     pub total_days: usize,
@@ -152,10 +159,10 @@ pub struct UsageAggregate {
     pub tasks: u64,
     pub turns: u64,
     pub agent_secs: u64,
-    pub input_delta: Option<i32>,
-    pub output_delta: Option<i32>,
-    pub tasks_delta: Option<i32>,
-    pub agent_secs_delta: Option<i32>,
+    pub input_delta: Option<Delta>,
+    pub output_delta: Option<Delta>,
+    pub tasks_delta: Option<Delta>,
+    pub agent_secs_delta: Option<Delta>,
     pub cache_pct: Option<u32>,
     pub avg_tokens_per_day: Option<u64>,
     pub daily_input: Vec<f32>,
@@ -206,7 +213,6 @@ pub fn aggregate(
     let mut prev_output: Option<u64> = None;
     let mut prev_tasks: u64 = 0;
     let mut prev_secs: u64 = 0;
-    let mut has_prev_rows = false;
 
     let mut day_in = vec![0u64; total_days];
     let mut day_out = vec![0u64; total_days];
@@ -301,7 +307,6 @@ pub fn aggregate(
             && row.day >= ps
             && row.day <= pe
         {
-            has_prev_rows = true;
             add_opt(&mut prev_input, row.input);
             add_opt(&mut prev_output, row.output);
             prev_tasks = prev_tasks.saturating_add(u64::from(row.tasks));
@@ -323,18 +328,11 @@ pub fn aggregate(
         _ => None,
     };
 
-    let input_delta = pct_delta(input, prev_input);
-    let output_delta = pct_delta(output, prev_output);
-    let tasks_delta = if has_prev_rows {
-        pct_delta(Some(tasks), Some(prev_tasks))
-    } else {
-        None
-    };
-    let agent_secs_delta = if has_prev_rows {
-        pct_delta(Some(agent_secs), Some(prev_secs))
-    } else {
-        None
-    };
+    let has_prev_window = prev_range.is_some();
+    let input_delta = calc_delta(has_prev_window, input, prev_input);
+    let output_delta = calc_delta(has_prev_window, output, prev_output);
+    let tasks_delta = calc_delta(has_prev_window, Some(tasks), Some(prev_tasks));
+    let agent_secs_delta = calc_delta(has_prev_window, Some(agent_secs), Some(prev_secs));
 
     let max_daily_input = day_in.iter().copied().max().unwrap_or(0);
     let max_daily_output = day_out.iter().copied().max().unwrap_or(0);
@@ -456,6 +454,7 @@ pub fn aggregate(
     });
 
     UsageAggregate {
+        is_empty: stats.rows.is_empty(),
         start_day,
         end_day,
         total_days,
@@ -493,14 +492,17 @@ fn add_opt(acc: &mut Option<u64>, val: Option<u64>) {
     }
 }
 
-fn pct_delta(curr: Option<u64>, prev: Option<u64>) -> Option<i32> {
-    let (Some(c), Some(p)) = (curr, prev) else {
-        return None;
-    };
-    if p == 0 {
+fn calc_delta(has_prev_window: bool, curr: Option<u64>, prev: Option<u64>) -> Option<Delta> {
+    if !has_prev_window {
         return None;
     }
-    Some((((c as f64 - p as f64) / p as f64) * 100.0).round() as i32)
+    match (curr, prev) {
+        (Some(c), Some(p)) if p > 0 => Some(Delta::Pct(
+            (((c as f64 - p as f64) / p as f64) * 100.0).round() as i32,
+        )),
+        (Some(c), _) if c > 0 => Some(Delta::New),
+        _ => None,
+    }
 }
 
 pub fn format_compact(v: u64) -> String {
@@ -550,11 +552,11 @@ pub fn format_duration(secs: u64) -> String {
     }
 }
 
-pub fn format_delta(delta: i32) -> String {
-    if delta > 0 {
-        format!("+{delta}%")
-    } else {
-        format!("{delta}%")
+pub fn format_delta(delta: Delta) -> String {
+    match delta {
+        Delta::New => "nuevo".into(),
+        Delta::Pct(d) if d > 0 => format!("+{d}%"),
+        Delta::Pct(d) => format!("{d}%"),
     }
 }
 
@@ -637,8 +639,8 @@ mod tests {
         let all_7 = aggregate(&stats, Period::Days7, None);
         assert_eq!(all_7.input, Some(150));
         assert_eq!(all_7.output, Some(30));
-        assert_eq!(all_7.input_delta, Some(50));
-        assert_eq!(all_7.output_delta, Some(50));
+        assert_eq!(all_7.input_delta, Some(Delta::Pct(50)));
+        assert_eq!(all_7.output_delta, Some(Delta::Pct(50)));
         assert_eq!(all_7.cache_pct, Some(50));
         assert_eq!(all_7.tasks, 4);
         assert_eq!(all_7.agents.len(), 2);
@@ -649,6 +651,8 @@ mod tests {
         assert_eq!(agy_only.cache_pct, None);
         assert_eq!(agy_only.input_delta, None);
         assert_eq!(agy_only.tasks, 2);
+        assert_eq!(agy_only.tasks_delta, Some(Delta::New));
+        assert_eq!(agy_only.agent_secs_delta, Some(Delta::New));
         assert_eq!(agy_only.agents.len(), 2);
         assert!(
             agy_only
@@ -656,6 +660,30 @@ mod tests {
                 .iter()
                 .any(|a| a.agent == Agent::Agy && a.selected)
         );
+    }
+
+    #[test]
+    fn zero_previous_period_with_current_activity_reports_new_delta() {
+        let stats = UsageStats {
+            today: 100,
+            rows: Arc::from(vec![row(
+                100,
+                Agent::Claude,
+                "claude-opus-4-6",
+                Some(500),
+                Some(50),
+            )]),
+        };
+        let d7 = aggregate(&stats, Period::Days7, None);
+        assert_eq!(d7.input_delta, Some(Delta::New));
+        assert_eq!(d7.output_delta, Some(Delta::New));
+        assert_eq!(d7.tasks_delta, Some(Delta::New));
+        assert_eq!(d7.agent_secs_delta, Some(Delta::New));
+        assert_eq!(format_delta(Delta::New), "nuevo");
+
+        let all = aggregate(&stats, Period::All, None);
+        assert_eq!(all.input_delta, None);
+        assert_eq!(all.tasks_delta, None);
     }
 
     #[test]
