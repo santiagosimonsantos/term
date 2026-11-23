@@ -394,7 +394,6 @@ impl AgentsModule {
                             .push(cmd);
                     }
                     Err(err) => {
-                        eprintln!("mod-agents: {err}");
                         shared
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -514,8 +513,32 @@ fn worktree_target(repo: &Path, branch: &str) -> Result<PathBuf, String> {
         .join(branch))
 }
 
+fn git_common_dir(dir: &Path) -> Option<PathBuf> {
+    let raw = run_git(dir, &["rev-parse", "--git-common-dir"])?;
+    let common = std::str::from_utf8(&raw).ok()?.trim();
+    canonical_git_path(dir, Path::new(common))
+}
+
 fn ensure_launch_worktree(repo: &Path, wt_path: &Path, branch: &str) -> Result<(), String> {
     if wt_path.is_dir() {
+        let repo_common = git_common_dir(repo)
+            .ok_or_else(|| format!("cannot inspect git repo {}", repo.display()))?;
+        if git_common_dir(wt_path) != Some(repo_common) {
+            return Err(format!(
+                "existing directory is not a worktree of {}: {}",
+                repo.display(),
+                wt_path.display()
+            ));
+        }
+        let current_branch = run_git(wt_path, &["branch", "--show-current"])
+            .and_then(|out| String::from_utf8(out).ok())
+            .map(|out| out.trim().to_owned());
+        if current_branch.as_deref() != Some(branch) {
+            return Err(format!(
+                "existing worktree {} is not on branch {branch}",
+                wt_path.display()
+            ));
+        }
         return Ok(());
     }
     if wt_path.exists() {
@@ -524,11 +547,6 @@ fn ensure_launch_worktree(repo: &Path, wt_path: &Path, branch: &str) -> Result<(
             wt_path.display()
         ));
     }
-    let wt_parent = wt_path
-        .parent()
-        .ok_or_else(|| format!("invalid worktree path {}", wt_path.display()))?;
-    fs::create_dir_all(wt_parent)
-        .map_err(|err| format!("cannot create {}: {err}", wt_parent.display()))?;
     let ref_name = format!("refs/heads/{branch}");
     let branch_exists = run_git_command(
         repo,
@@ -2283,5 +2301,138 @@ mod tests {
                 token.name == "agents.account" && token.fallback == Some("ui.muted")
             })
         );
+    }
+
+    #[test]
+    fn launch_failure_leaves_no_orphan_wt_dir_and_rejects_mismatched_existing_dir() {
+        let (repo, _) = git_repo();
+        let root = tmp();
+        let acct_work = root.join("acct-work");
+        fs::create_dir_all(&acct_work).unwrap();
+        let wt_base = repo.parent().unwrap().join(format!(
+            "{}-wt",
+            repo.file_name().unwrap().to_string_lossy()
+        ));
+        let checked_out_branch = String::from_utf8(git(&repo, &["branch", "--show-current"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+
+        let (wake_tx, wake_rx) = mpsc::channel();
+        let waker = Waker::new(move || {
+            let _ = wake_tx.send(());
+        });
+        let mut module = AgentsModule::default();
+        module.start(
+            &json!({ "accounts": { "work": acct_work } }),
+            &mut Ctx::new(None, false, waker),
+        );
+
+        let sync_notify = |module: &mut AgentsModule| {
+            wake_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let mut sync = Ctx::new(None, false, Waker::new(|| {}));
+            module.on_bus(
+                &BusEvent {
+                    name: "app.sync".into(),
+                    payload: Value::Null,
+                },
+                &mut sync,
+            );
+            let effects = sync.take_effects();
+            assert_eq!(effects.len(), 1);
+            assert!(matches!(effects[0], Effect::Notify { slot: None, .. }));
+        };
+
+        let mut cx = Ctx::new(None, false, Waker::new(|| {}));
+        module
+            .command(
+                &Command::new(
+                    "agents.launch",
+                    vec![
+                        "work".into(),
+                        repo.to_string_lossy().into_owned(),
+                        checked_out_branch,
+                    ],
+                ),
+                &mut cx,
+            )
+            .unwrap();
+        sync_notify(&mut module);
+        assert!(!wt_base.exists());
+
+        let plain_target = wt_base.join("plain");
+        fs::create_dir_all(&plain_target).unwrap();
+        fs::write(plain_target.join("keep.txt"), "keep\n").unwrap();
+        module
+            .command(
+                &Command::new(
+                    "agents.launch",
+                    vec![
+                        "work".into(),
+                        repo.to_string_lossy().into_owned(),
+                        "plain".into(),
+                    ],
+                ),
+                &mut cx,
+            )
+            .unwrap();
+        sync_notify(&mut module);
+        assert_eq!(
+            fs::read_to_string(plain_target.join("keep.txt")).unwrap(),
+            "keep\n"
+        );
+
+        let other_repo = wt_base.join("other-repo");
+        fs::create_dir_all(&other_repo).unwrap();
+        git(&other_repo, &["init", "--quiet", "-b", "other-repo"]);
+        module
+            .command(
+                &Command::new(
+                    "agents.launch",
+                    vec![
+                        "work".into(),
+                        repo.to_string_lossy().into_owned(),
+                        "other-repo".into(),
+                    ],
+                ),
+                &mut cx,
+            )
+            .unwrap();
+        sync_notify(&mut module);
+        assert!(other_repo.join(".git").is_dir());
+
+        let wrong_branch_wt = wt_base.join("feat/expected");
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                wrong_branch_wt.to_str().unwrap(),
+                "-b",
+                "other-branch",
+            ],
+        );
+        module
+            .command(
+                &Command::new(
+                    "agents.launch",
+                    vec![
+                        "work".into(),
+                        repo.to_string_lossy().into_owned(),
+                        "feat/expected".into(),
+                    ],
+                ),
+                &mut cx,
+            )
+            .unwrap();
+        sync_notify(&mut module);
+        let actual_branch =
+            String::from_utf8(git(&wrong_branch_wt, &["branch", "--show-current"])).unwrap();
+        assert_eq!(actual_branch.trim(), "other-branch");
+
+        drop(module);
+        let _ = fs::remove_dir_all(&wt_base);
+        let _ = fs::remove_dir_all(repo);
+        let _ = fs::remove_dir_all(root);
     }
 }
