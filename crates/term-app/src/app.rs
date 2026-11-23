@@ -236,14 +236,17 @@ impl App {
         let kind = center_component(&cfg.center);
         let pane = self.reuse(kind, pool).map_or_else(empty, Node::Slot);
         self.tab_focus = vec![first_slot(&pane)];
-        let header = self
-            .registry
-            .component_owner("tabs")
-            .and_then(|_| self.reuse("tabs", pool))
-            .map(|slot| Header {
-                slot,
-                size: HEADER_SIZE,
-            });
+        let header = if self.tab_header_visible(1) {
+            self.registry
+                .component_owner("tabs")
+                .and_then(|_| self.reuse("tabs", pool))
+                .map(|slot| Header {
+                    slot,
+                    size: HEADER_SIZE,
+                })
+        } else {
+            None
+        };
         let center = Node::Stack {
             active: 0,
             children: vec![pane],
@@ -424,6 +427,7 @@ impl App {
                 children.push(Node::Slot(slot));
                 self.tab_focus.push(Some(slot));
                 *active = children.len() - 1;
+                self.refresh_tab_header();
                 self.exit_requested = false;
                 self.set_focus(Some(slot));
                 self.mark_layout_changed();
@@ -561,6 +565,53 @@ impl App {
         }
     }
 
+    fn hide_single_tab(&self) -> bool {
+        self.registry
+            .component_owner("tabs")
+            .filter(|module| *module < self.modules.len())
+            .is_some_and(|module| {
+                self.loaded
+                    .config
+                    .module(self.modules[module].name())
+                    .get("hide_single")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            })
+    }
+
+    fn tab_header_visible(&self, count: usize) -> bool {
+        count > 0
+            && self.registry.component_owner("tabs").is_some()
+            && !(count == 1 && self.hide_single_tab())
+    }
+
+    fn refresh_tab_header(&mut self) {
+        let visible = self.tab_header_visible(self.tab_count());
+        let current = match &self.layout.center {
+            Node::Stack { header, .. } => header.map(|header| header.slot),
+            _ => None,
+        };
+        match (visible, current) {
+            (true, None) => {
+                if let Some(slot) = self.create("tabs")
+                    && let Node::Stack { header, .. } = &mut self.layout.center
+                {
+                    *header = Some(Header {
+                        slot,
+                        size: HEADER_SIZE,
+                    });
+                }
+            }
+            (false, Some(slot)) => {
+                if let Node::Stack { header, .. } = &mut self.layout.center {
+                    *header = None;
+                }
+                self.remove_instance(slot);
+            }
+            _ => {}
+        }
+    }
+
     fn active_tab(&self) -> Option<usize> {
         match &self.layout.center {
             Node::Stack {
@@ -625,6 +676,7 @@ impl App {
         };
         self.tab_focus.remove(index);
         self.remove_instances(&node);
+        self.refresh_tab_header();
         if self.tab_count() == 0 {
             self.exit_requested = true;
             self.set_focus(None);

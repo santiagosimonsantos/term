@@ -261,6 +261,65 @@ fn tab_commands_create_select_move_and_close_tabs() {
 }
 
 #[test]
+fn hide_single_tabs_header_tracks_tab_count() {
+    let shared = Shared::default();
+    let mut loaded = Loaded::default();
+    loaded.config.layout = with_sidebar();
+    loaded.config.window.padding = 0.0;
+    loaded
+        .config
+        .modules
+        .insert("probe".into(), serde_json::json!({"hide_single": true}));
+    let (values, _) = term_config::load_theme(std::path::Path::new("/nonexistent"), "nocturno");
+    loaded.theme_values = values;
+    let mut app = App::new(
+        vec![Box::new(ProbeModule {
+            shared,
+            subscribe_layout: false,
+            tabs_component: true,
+        })],
+        loaded,
+        PathBuf::from("/nonexistent"),
+        Waker::new(|| {}),
+    );
+    app.start();
+    assert!(matches!(
+        &app.layout.center,
+        Node::Stack { header: None, .. }
+    ));
+    assert!(
+        !app.instances
+            .values()
+            .any(|instance| instance.kind == "tabs")
+    );
+
+    app.run(Command::parse("tab.new").unwrap()).unwrap();
+    assert!(matches!(
+        &app.layout.center,
+        Node::Stack {
+            header: Some(_),
+            ..
+        }
+    ));
+    assert!(
+        app.instances
+            .values()
+            .any(|instance| instance.kind == "tabs")
+    );
+
+    app.run(Command::parse("tab.close").unwrap()).unwrap();
+    assert!(matches!(
+        &app.layout.center,
+        Node::Stack { header: None, .. }
+    ));
+    assert!(
+        !app.instances
+            .values()
+            .any(|instance| instance.kind == "tabs")
+    );
+}
+
+#[test]
 fn pane_split_focus_and_close_update_the_active_tab() {
     let (mut app, _) = app_with(with_sidebar(), &[]);
     let first = app.focus.unwrap();
