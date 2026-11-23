@@ -1,6 +1,10 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 
@@ -13,9 +17,22 @@ use term_core::{CellGrid, Color};
 use term_pty::{Pty, SpawnOptions};
 use term_vt::{CursorShape, Palette, Vt};
 
+const DEFAULT_PASTE_TO_FILE: usize = 4096;
+static NEXT_PASTE_FILE: AtomicU64 = AtomicU64::new(1);
+
+type ShellTargets = Arc<Mutex<HashMap<u64, ShellTarget>>>;
+
+struct ShellTarget {
+    writer: Weak<Mutex<File>>,
+    vt: Weak<Mutex<Vt>>,
+    paste_to_file: usize,
+    temp_files: Arc<Mutex<Vec<PathBuf>>>,
+}
+
 #[derive(Default)]
 pub struct ShellModule {
     active: Arc<Mutex<Option<Weak<Mutex<ViewState>>>>>,
+    targets: ShellTargets,
 }
 
 #[derive(Default)]
@@ -37,7 +54,10 @@ struct ShellPalette {
 }
 
 struct Shell {
+    slot: u64,
+    targets: ShellTargets,
     pty: Option<Pty>,
+    writer: Option<Arc<Mutex<File>>>,
     reader: Option<JoinHandle<()>>,
     spawn: Option<SpawnOptions>,
     pending_input: Vec<u8>,
@@ -46,6 +66,8 @@ struct Shell {
     waker: term_core::Waker,
     view: Arc<Mutex<ViewState>>,
     active: Arc<Mutex<Option<Weak<Mutex<ViewState>>>>>,
+    paste_to_file: usize,
+    temp_files: Arc<Mutex<Vec<PathBuf>>>,
     selection_start: Option<(usize, usize)>,
     selection_end: Option<(usize, usize)>,
     ignore_next_text: bool,
@@ -71,6 +93,10 @@ impl Module for ShellModule {
         reg.command("shell.new", "Create a shell component");
         reg.command("shell.copy", "Copy the shell selection");
         reg.command("shell.paste", "Paste clipboard text into the shell");
+        reg.command(
+            "shell.send",
+            "Paste text into a shell slot without adding a newline",
+        );
         reg.command("shell.scroll", "Scroll the shell viewport");
         reg.subscribe("app.sync");
         reg.token("terminal.foreground", None);
@@ -107,9 +133,12 @@ impl Module for ShellModule {
         if kind != "shell" {
             return None;
         }
+        let slot = cx.slot.map(|slot| slot.0)?;
         Some(Box::new(make_shell(
             config,
+            slot,
             self.active.clone(),
+            self.targets.clone(),
             cx.waker(),
         )))
     }
@@ -135,6 +164,31 @@ impl Module for ShellModule {
             "shell.paste" => {
                 cx.effect(Effect::RequestPaste);
                 Ok(())
+            }
+            "shell.send" => {
+                let slot = cmd
+                    .args
+                    .first()
+                    .ok_or("usage: shell.send <slot> <text>")?
+                    .parse::<u64>()
+                    .map_err(|_| "invalid shell slot")?;
+                if cmd.args.len() < 2 {
+                    return Err("usage: shell.send <slot> <text>".into());
+                }
+                let text = cmd.args[1..].join(" ");
+                let target = self
+                    .targets
+                    .lock()
+                    .map_err(|_| "shell targets poisoned")?
+                    .get(&slot)
+                    .map(|target| ShellTarget {
+                        writer: target.writer.clone(),
+                        vt: target.vt.clone(),
+                        paste_to_file: target.paste_to_file,
+                        temp_files: target.temp_files.clone(),
+                    })
+                    .ok_or_else(|| format!("no shell at slot {slot}"))?;
+                send_to_target(&target, &text)
             }
             "shell.scroll" => {
                 let action = parse_scroll(cmd.args.first().map(String::as_str).unwrap_or("3"))?;
@@ -293,9 +347,18 @@ impl Component for Shell {
 
 impl Drop for Shell {
     fn drop(&mut self) {
+        if let Ok(mut targets) = self.targets.lock() {
+            targets.remove(&self.slot);
+        }
         self.pty.take();
+        self.writer.take();
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
+        }
+        if let Ok(paths) = self.temp_files.lock() {
+            for path in paths.iter() {
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
 }
@@ -305,15 +368,39 @@ impl Shell {
         let Some(mut options) = self.spawn.take() else {
             return Ok(());
         };
+        options.env.insert(
+            OsString::from("TERM_PANE"),
+            OsString::from(self.slot.to_string()),
+        );
+        if let Some(socket) = std::env::var_os("TERM_SOCKET") {
+            options.env.insert(OsString::from("TERM_SOCKET"), socket);
+        }
         options.cols = cols;
         options.rows = rows;
         options.px_w = px_w;
         options.px_h = px_h;
         let pty = Pty::spawn(&options).map_err(|error| error.to_string())?;
         let reader = pty.reader().map_err(|error| error.to_string())?;
+        let writer = Arc::new(Mutex::new(pty.reader().map_err(|error| error.to_string())?));
         for bytes in std::mem::take(&mut self.pending_input).chunks(4096) {
-            pty.write(bytes).map_err(|error| error.to_string())?;
+            writer
+                .lock()
+                .map_err(|_| "shell writer poisoned")?
+                .write_all(bytes)
+                .map_err(|error| error.to_string())?;
         }
+        self.targets
+            .lock()
+            .map_err(|_| "shell targets poisoned")?
+            .insert(
+                self.slot,
+                ShellTarget {
+                    writer: Arc::downgrade(&writer),
+                    vt: Arc::downgrade(&self.vt),
+                    paste_to_file: self.paste_to_file,
+                    temp_files: self.temp_files.clone(),
+                },
+            );
         self.reader = Some(start_reader(
             reader,
             self.vt.clone(),
@@ -321,6 +408,7 @@ impl Shell {
             self.waker.clone(),
         ));
         self.pty = Some(pty);
+        self.writer = Some(writer);
         Ok(())
     }
 
@@ -363,16 +451,14 @@ impl Shell {
     }
 
     fn write_text(&mut self, text: &str, paste: bool) -> Handled {
-        let bracketed = self.vt.lock().is_ok_and(|vt| vt.modes().bracketed_paste);
-        let mut bytes = Vec::with_capacity(text.len() + 13);
-        if paste && bracketed {
-            bytes.extend_from_slice(b"\x1b[200~");
+        if paste {
+            let bracketed = self.vt.lock().is_ok_and(|vt| vt.modes().bracketed_paste);
+            if let Ok(bytes) = paste_bytes(text, self.paste_to_file, bracketed, &self.temp_files) {
+                self.write(&bytes);
+            }
+        } else {
+            self.write(text.as_bytes());
         }
-        bytes.extend_from_slice(text.as_bytes());
-        if paste && bracketed {
-            bytes.extend_from_slice(b"\x1b[201~");
-        }
-        self.write(&bytes);
         Handled::Yes
     }
 
@@ -386,8 +472,10 @@ impl Shell {
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        if let Some(pty) = &self.pty {
-            let _ = pty.write(bytes);
+        if let Some(writer) = &self.writer {
+            if let Ok(mut writer) = writer.lock() {
+                let _ = writer.write_all(bytes);
+            }
         } else if self.spawn.is_some() {
             self.pending_input.extend_from_slice(bytes);
         }
@@ -573,6 +661,99 @@ fn configured_cell_size(config: &serde_json::Value) -> Size {
     Size::new(dimension("cell_width", 8.0), dimension("cell_height", 16.0))
 }
 
+fn send_to_target(target: &ShellTarget, text: &str) -> Result<(), String> {
+    let writer = target
+        .writer
+        .upgrade()
+        .ok_or_else(|| "shell slot is not running".to_owned())?;
+    let vt = target
+        .vt
+        .upgrade()
+        .ok_or_else(|| "shell slot is not running".to_owned())?;
+    let bracketed = vt
+        .lock()
+        .map_err(|_| "shell terminal poisoned")?
+        .modes()
+        .bracketed_paste;
+    let bytes = paste_bytes(text, target.paste_to_file, bracketed, &target.temp_files)?;
+    writer
+        .lock()
+        .map_err(|_| "shell writer poisoned")?
+        .write_all(&bytes)
+        .map_err(|error| error.to_string())
+}
+
+fn paste_bytes(
+    text: &str,
+    paste_to_file: usize,
+    bracketed: bool,
+    temp_files: &Mutex<Vec<PathBuf>>,
+) -> Result<Vec<u8>, String> {
+    let path = if text.len() > paste_to_file {
+        let path = create_paste_file(text).map_err(|error| error.to_string())?;
+        match temp_files.lock() {
+            Ok(mut files) => files.push(path.clone()),
+            Err(_) => {
+                let _ = std::fs::remove_file(path);
+                return Err("shell temp files poisoned".into());
+            }
+        }
+        Some(path)
+    } else {
+        None
+    };
+    let payload = path
+        .as_ref()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|| text.to_owned());
+    let mut bytes = Vec::with_capacity(payload.len() + if bracketed { 12 } else { 0 });
+    if bracketed {
+        bytes.extend_from_slice(b"\x1b[200~");
+    }
+    bytes.extend_from_slice(payload.as_bytes());
+    if bracketed {
+        bytes.extend_from_slice(b"\x1b[201~");
+    }
+    Ok(bytes)
+}
+
+fn create_paste_file(text: &str) -> std::io::Result<PathBuf> {
+    for _ in 0..100 {
+        let id = NEXT_PASTE_FILE.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("term-paste-{}-{id}.txt", std::process::id()));
+        let mut file = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        let result = file
+            .write_all(text.as_bytes())
+            .and_then(|()| file.set_permissions(std::fs::Permissions::from_mode(0o600)));
+        if let Err(error) = result {
+            let _ = std::fs::remove_file(&path);
+            return Err(error);
+        }
+        return Ok(path);
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not allocate a paste file",
+    ))
+}
+
+fn paste_to_file_limit(config: &serde_json::Value) -> usize {
+    config
+        .get("paste_to_file")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|value| usize::try_from(value).ok())
+        .unwrap_or(DEFAULT_PASTE_TO_FILE)
+}
+
 fn spawn_options(config: &serde_json::Value) -> SpawnOptions {
     let mut options = SpawnOptions::default();
     if let Some(program) = config.get("program").and_then(serde_json::Value::as_str) {
@@ -590,12 +771,17 @@ fn spawn_options(config: &serde_json::Value) -> SpawnOptions {
 
 fn make_shell(
     config: &serde_json::Value,
+    slot: u64,
     active: Arc<Mutex<Option<Weak<Mutex<ViewState>>>>>,
+    targets: ShellTargets,
     waker: term_core::Waker,
 ) -> Shell {
     let vt = Arc::new(Mutex::new(Vt::new(80, 24, 10_000)));
     Shell {
+        slot,
+        targets,
         pty: None,
+        writer: None,
         reader: None,
         spawn: Some(spawn_options(config)),
         pending_input: Vec::new(),
@@ -604,6 +790,8 @@ fn make_shell(
         waker,
         view: Arc::new(Mutex::new(ViewState::default())),
         active,
+        paste_to_file: paste_to_file_limit(config),
+        temp_files: Arc::new(Mutex::new(Vec::new())),
         selection_start: None,
         selection_end: None,
         ignore_next_text: false,
@@ -786,9 +974,15 @@ mod tests {
     }
 
     fn shell(script: &str) -> Shell {
+        shell_with(&options(script), 1, ShellTargets::default())
+    }
+
+    fn shell_with(config: &serde_json::Value, slot: u64, targets: ShellTargets) -> Shell {
         make_shell(
-            &options(script),
+            config,
+            slot,
             Arc::new(Mutex::new(None)),
+            targets,
             Waker::new(|| {}),
         )
     }
@@ -859,6 +1053,41 @@ mod tests {
         }
     }
 
+    fn component(
+        module: &mut ShellModule,
+        slot: u64,
+        config: &serde_json::Value,
+    ) -> Box<dyn Component> {
+        let mut cx = Ctx::new(Some(SlotId(slot)), false, Waker::new(|| {}));
+        module.create("shell", config, &mut cx).unwrap()
+    }
+
+    fn component_text(component: &mut dyn Component, theme: &Theme) -> String {
+        let mut scene = Scene::default();
+        component.draw(area(), &mut scene, theme);
+        text(&scene)
+    }
+
+    fn wait_component_text(component: &mut dyn Component, theme: &Theme, needle: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let contents = component_text(component, theme);
+            if contents.contains(needle) {
+                return contents;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {needle:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn send(module: &mut ShellModule, slot: u64, text: &str) -> Result<(), String> {
+        let cmd = Command::new("shell.send", vec![slot.to_string(), text.to_owned()]);
+        module.command(&cmd, &mut Ctx::new(None, false, Waker::new(|| {})))
+    }
+
     #[test]
     fn text_input_reaches_the_scene_with_a_cursor() {
         let theme = Theme::default();
@@ -873,6 +1102,80 @@ mod tests {
         assert_eq!(grid.origin, Point::new(10.0, 20.0));
         assert_eq!(grid.cell, Size::new(1.0, 1.0));
         assert_eq!(grid.cells[90].bg, theme.color("terminal.cursor"));
+    }
+
+    #[test]
+    fn shell_exports_its_slot_to_the_child_process() {
+        let theme = Theme::default();
+        let mut module = ShellModule::default();
+        let mut shell = component(
+            &mut module,
+            41,
+            &options("printf %s \"$TERM_PANE\"; sleep 1"),
+        );
+        wait_component_text(shell.as_mut(), &theme, "41");
+    }
+
+    #[test]
+    fn shell_send_writes_only_to_the_requested_pty() {
+        let theme = Theme::default();
+        let mut module = ShellModule::default();
+        let config = options("stty raw -echo; printf READY; cat -v");
+        let mut first = component(&mut module, 51, &config);
+        let mut second = component(&mut module, 52, &config);
+        wait_component_text(first.as_mut(), &theme, "READY");
+        wait_component_text(second.as_mut(), &theme, "READY");
+
+        send(&mut module, 52, "to-second").unwrap();
+        wait_component_text(second.as_mut(), &theme, "to-second");
+        assert!(!component_text(first.as_mut(), &theme).contains("to-second"));
+    }
+
+    #[test]
+    fn shell_send_uses_bracketed_paste_when_enabled() {
+        let theme = Theme::default();
+        let mut module = ShellModule::default();
+        let config = options("stty raw -echo; printf '\\033[?2004hREADY'; cat -v");
+        let mut shell = component(&mut module, 53, &config);
+        wait_component_text(shell.as_mut(), &theme, "READY");
+        send(&mut module, 53, "message").unwrap();
+        wait_component_text(shell.as_mut(), &theme, "^[[200~message^[[201~");
+    }
+
+    #[test]
+    fn shell_send_rejects_an_unknown_slot() {
+        let mut module = ShellModule::default();
+        assert!(send(&mut module, 999, "message").is_err());
+    }
+
+    #[test]
+    fn large_shell_send_pastes_a_private_file_path() {
+        let theme = Theme::default();
+        let mut module = ShellModule::default();
+        let mut config = options("stty raw -echo; printf READY; cat -v");
+        config["paste_to_file"] = serde_json::json!(4);
+        let mut shell = component(&mut module, 61, &config);
+        wait_component_text(shell.as_mut(), &theme, "READY");
+        send(&mut module, 61, "large message").unwrap();
+        let contents = wait_component_text(shell.as_mut(), &theme, "term-paste-");
+        let path = module
+            .targets
+            .lock()
+            .unwrap()
+            .get(&61)
+            .unwrap()
+            .temp_files
+            .lock()
+            .unwrap()[0]
+            .clone();
+        assert!(contents.contains(path.to_str().unwrap()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "large message");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        drop(shell);
+        assert!(!path.exists());
     }
 
     #[test]
@@ -1125,7 +1428,7 @@ mod tests {
             options("stty -echo; trap 'stty size' WINCH; stty size; printf READY; sleep 2");
         config["cell_width"] = serde_json::json!(8.0);
         config["cell_height"] = serde_json::json!(12.0);
-        let mut shell = make_shell(&config, Arc::new(Mutex::new(None)), Waker::new(|| {}));
+        let mut shell = shell_with(&config, 1, ShellTargets::default());
         wait_scene(&mut shell, &theme, "READY");
         let mut scene = Scene::default();
         shell.draw(Rect::new(0.0, 0.0, 160.0, 48.0), &mut scene, &theme);
@@ -1141,7 +1444,7 @@ mod tests {
         let mut config = options("stty -echo; stty size; sleep 1");
         config["cell_width"] = serde_json::json!(8.0);
         config["cell_height"] = serde_json::json!(12.0);
-        let mut shell = make_shell(&config, Arc::new(Mutex::new(None)), Waker::new(|| {}));
+        let mut shell = shell_with(&config, 1, ShellTargets::default());
         assert!(shell.pty.is_none());
         let theme = Theme::default();
         let mut scene = Scene::default();
