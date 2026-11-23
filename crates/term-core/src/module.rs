@@ -72,6 +72,12 @@ pub enum Effect {
     /// Answered with `Event::Paste` to the focused component.
     RequestPaste,
     Damage(SlotId),
+    /// Native notification; clicking it focuses `slot` if given.
+    Notify {
+        title: String,
+        body: String,
+        slot: Option<SlotId>,
+    },
 }
 
 /// Context of one call: who is being called and where its effects go.
