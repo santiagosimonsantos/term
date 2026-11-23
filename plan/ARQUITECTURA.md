@@ -159,8 +159,8 @@ El árbol de paneles es de `term-app`; los módulos lo cambian solo con comandos
 |---|---|
 | `tab.new [<componente>] [<json>]` | El objeto JSON se fusiona (claves de primer nivel) sobre `[modules.<módulo>]` solo para esa instancia. Desde módulos: `Command::new("tab.new", ["shell", json])`. |
 | Config por instancia de `shell` | `program`, `args`, `cwd`, `env` (mapa que se añade al entorno), `title` (título inicial hasta que llegue uno por OSC). |
-| `target/ci/result.json` | `tools/ci.sh` lo escribe al terminar: `{"sha", "ok": bool, "failed": "<paso>"\|null, "ts"}` (segundos Unix). |
-| Campo `ci` en `agents.state` | `mod-agents` lo añade a cada panel con `cwd` si existe `<toplevel>/target/ci/result.json` y su `sha` es el `HEAD` de ese worktree: `{"ok", "failed", "ts"}`; si el `sha` no coincide, `"stale": true`. |
+| `target/ci/result.json` | `tools/ci.sh` lo escribe al terminar: `{"sha", "dirty": bool, "ok": bool, "failed": "<paso>"\|null, "ts"}` (segundos Unix; `dirty` = había cambios sin commitear). |
+| Campo `ci` en `agents.state` | `mod-agents` lo añade a cada panel con `cwd` si existe `<toplevel>/target/ci/result.json` y su `sha` es el `HEAD` de ese worktree: `{"ok", "failed", "ts"}`; si el `sha` no coincide con `HEAD` o `dirty` es cierto, `"stale": true`. Se recalcula al cambiar `result.json` o `HEAD`/la ref de la rama del worktree. |
 | `agents.launch <cuenta> <repo> <rama>` · `agents.resume <cuenta>` | `mod-agents`: crea (o reutiliza) el worktree `<repo>-wt/<rama>` y abre `tab.new shell {cwd, env: {CLAUDE_CONFIG_DIR}, program: "claude"[, args: ["--resume"]], title}`. Cuentas en `[modules.agents] accounts = { <nombre> = "<CLAUDE_CONFIG_DIR>" }`. |
 
 ## 6. Configuración y temas
