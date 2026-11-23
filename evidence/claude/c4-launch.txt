@@ -1,0 +1,8 @@
+termctl run agents.launch prueba <tmp>/repo feat/x  → rc 0
+termctl run agents.launch nadie <tmp>/repo feat/y → unknown account "nadie"; valid accounts: prueba
+termctl run agents.resume prueba <tmp>/repo        → rc 0
+(claude falso en PATH)
+claude falso: CLAUDE_CONFIG_DIR=<tmp>/acc pwd=<tmp>/repo args=--resume
+claude falso: CLAUDE_CONFIG_DIR=<tmp>/acc pwd=<tmp>/repo-wt/feat/x args=
+<tmp>/repo           8e0e434 [main]
+<tmp>/repo-wt/feat/x 8e0e434 [feat/x]
