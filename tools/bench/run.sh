@@ -45,6 +45,7 @@ case $(uname -s) in
     *) printf 'SO no soportado: %s\n' "$(uname -s)" >&2; exit 1 ;;
 esac
 
+unset TERM_SOCKET
 DATE=$(date +%F)
 SHA=$(git rev-parse HEAD)
 TERM_BIN=$ROOT/target/release/term
@@ -53,11 +54,23 @@ IDLE_SECONDS=${IDLE_SECONDS:-10}
 WARMUP_SECONDS=${WARMUP_SECONDS:-3}
 FRAME_TIMEOUT=${FRAME_TIMEOUT:-45}
 GUI_TIMEOUT=${GUI_TIMEOUT:-150}
+printf 'Compilando release con todos los features…\n'
+"$TIMEOUT" -k 5 240 cargo build -p term-app -p termctl --release --all-features
+[[ -x $TERM_BIN && -x $TERMCTL_BIN ]] || {
+    printf 'No se encontraron los binarios esperados en target/release\n' >&2
+    exit 1
+}
+
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/term-bench.XXXXXX")
 HOME=$TMP/home
 XDG_CONFIG_HOME=$TMP/config
 XDG_STATE_HOME=$TMP/state
 export HOME XDG_CONFIG_HOME XDG_STATE_HOME SHELL=/bin/sh
+if [[ $OS == linux ]]; then
+    SOCKET_DIR=$XDG_STATE_HOME/term
+else
+    SOCKET_DIR="$HOME/Library/Application Support/term"
+fi
 mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"
 chmod 700 "$HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"
 
@@ -117,6 +130,17 @@ with open(path, "w", encoding="utf-8") as output:
 PY
 }
 
+wait_socket() {
+    local owner=$1 deadline=$((SECONDS + 10))
+    while ((SECONDS < deadline)); do
+        TERM_SOCKET_PATH=$(find "$SOCKET_DIR" -type s -print -quit 2>/dev/null || true)
+        [[ -n $TERM_SOCKET_PATH ]] && return 0
+        kill -0 "$owner" 2>/dev/null || return 1
+        sleep 0.1
+    done
+    return 1
+}
+
 wait_file() {
     local path=$1 seconds=$2 owner=${3:-}
     local deadline=$((SECONDS + seconds))
@@ -171,6 +195,10 @@ launch_term() {
         printf 'term no dibujó el primer frame; log: %s\n' "$log" >&2
         return 1
     fi
+    if ! wait_socket "$TERM_PID"; then
+        printf 'term no creó el socket IPC; log: %s\n' "$log" >&2
+        return 1
+    fi
 }
 
 monotonic_ns() {
@@ -213,13 +241,6 @@ stat_bytes() {
     fi
 }
 
-printf 'Compilando release con todos los features…\n'
-"$TIMEOUT" -k 5 240 cargo build -p term-app -p termctl --release --all-features
-[[ -x $TERM_BIN && -x $TERMCTL_BIN ]] || {
-    printf 'No se encontraron los binarios esperados en target/release\n' >&2
-    exit 1
-}
-
 write_shell_config
 START_LOG=$TMP/start.log
 PID_FILE=$TMP/term.pid
@@ -229,6 +250,18 @@ FIRST_FRAME_MS=$(python3 -c 'import sys; print(f"{round(float(sys.argv[1])*100)*
 sleep "$WARMUP_SECONDS"
 RSS_KB=$(ps -o rss= -p "$TERM_PID" | tr -d ' ')
 RSS_MIB=$(python3 -c 'import sys; print(f"{int(sys.argv[1])/1024:.2f}")' "$RSS_KB")
+if [[ $OS == linux && -r /proc/$TERM_PID/smaps_rollup ]]; then
+    ANON_KB=$(awk '$1 == "RssAnon:" || $1 == "Anonymous:" { value=$2 } END { if (value == "") exit 1; print value }' "/proc/$TERM_PID/smaps_rollup" || true)
+    if [[ -n $ANON_KB ]]; then
+        ANON_MIB=$(python3 -c 'import sys; print(f"{int(sys.argv[1])/1024:.2f}")' "$ANON_KB")
+        ANON_FIELD=$(awk '$1 == "RssAnon:" || $1 == "Anonymous:" { print $1; exit }' "/proc/$TERM_PID/smaps_rollup")
+        ANON_RESULT="${ANON_MIB} MiB (${ANON_FIELD} ${ANON_KB} kB; smaps_rollup)"
+    else
+        ANON_RESULT='sin medir (campo anónimo no disponible)'
+    fi
+else
+    ANON_RESULT='sin medir (solo Linux)'
+fi
 FRAMES_BEFORE=$(frame_count "$START_LOG")
 CPU_BEFORE=$(cpu_seconds "$TERM_PID")
 CPU_START_NS=$(monotonic_ns)
@@ -238,12 +271,22 @@ CPU_AFTER=$(cpu_seconds "$TERM_PID")
 FRAMES_AFTER=$(frame_count "$START_LOG")
 CPU_IDLE=$(python3 -c 'import sys; d=float(sys.argv[1])-float(sys.argv[2]); t=(int(sys.argv[3])-int(sys.argv[4]))/1e9; print(f"{100*d/t:.3f}")' "$CPU_AFTER" "$CPU_BEFORE" "$CPU_END_NS" "$CPU_START_NS")
 
-LATENCY_SAMPLES=()
+BASELINE_SAMPLES=()
 LATENCY_NOTE=
+for _ in {1..5}; do
+    began=$(monotonic_ns)
+    if ! "$TERMCTL_BIN" --socket "$TERM_SOCKET_PATH" list >/dev/null 2>&1; then
+        LATENCY_NOTE='termctl list falló al medir la base'
+        break
+    fi
+    ended=$(monotonic_ns)
+    BASELINE_SAMPLES+=("$((ended - began))")
+done
+LATENCY_SAMPLES=()
 for opacity in 0.91 0.92 0.93 0.94 0.95; do
     previous=$(frame_count "$START_LOG")
     began=$(monotonic_ns)
-    if ! "$TERMCTL_BIN" run window.opacity "$opacity" >/dev/null 2>&1; then
+    if ! "$TERMCTL_BIN" --socket "$TERM_SOCKET_PATH" run window.opacity "$opacity" >/dev/null 2>&1; then
         LATENCY_NOTE='termctl no pudo conectar con la instancia'
         break
     fi
@@ -256,7 +299,13 @@ for opacity in 0.91 0.92 0.93 0.94 0.95; do
 done
 if [[ ${#LATENCY_SAMPLES[@]} -gt 0 ]]; then
     LATENCY_MS=$(printf '%s\n' "${LATENCY_SAMPLES[@]}" | python3 -c 'import statistics,sys; print(f"{statistics.median(map(int,sys.stdin)) / 1e6:.3f}")')
-    LATENCY_RESULT="IPC→frame proxy: mediana ${LATENCY_MS} ms (${#LATENCY_SAMPLES[@]} muestras)"
+    if [[ ${#BASELINE_SAMPLES[@]} -gt 0 ]]; then
+        BASELINE_MS=$(printf '%s\n' "${BASELINE_SAMPLES[@]}" | python3 -c 'import statistics,sys; print(f"{statistics.median(map(int,sys.stdin)) / 1e6:.3f}")')
+        ADJUSTED_MS=$(python3 -c 'import sys; print(f"{max(0.0, float(sys.argv[1])-float(sys.argv[2])):.3f}")' "$LATENCY_MS" "$BASELINE_MS")
+        LATENCY_RESULT="cota superior del proxy: termctl→frame ${LATENCY_MS} ms; base termctl list ${BASELINE_MS} ms; diferencia ${ADJUSTED_MS} ms (medianas)"
+    else
+        LATENCY_RESULT="sin base; termctl→frame ${LATENCY_MS} ms"
+    fi
     [[ -z $LATENCY_NOTE ]] || LATENCY_RESULT+="; ${LATENCY_NOTE}"
 else
     LATENCY_RESULT="sin medir; ${LATENCY_NOTE:-sin muestras}"
@@ -346,14 +395,18 @@ Configuración y estado: directorios temporales XDG; panel central shell. Ventan
 
 | Medida | Objetivo | Resultado | Comando / método | SHA | Máquina |
 |---|---:|---|---|---|---|
-| Arranque hasta primer fotograma | < 50 ms | ${FIRST_FRAME_MS} ms (resolución 10 ms) | TERM_DEBUG=1; tiempo desde inicio del proceso hasta el log posterior a render_frame | $SHA | $MACHINE |
+| Arranque hasta primer fotograma | < 50 ms | ${FIRST_FRAME_MS} ms (resolución 10 ms) | Desde Instant::now() al inicio de main hasta el log posterior a render_frame | $SHA | $MACHINE |
 | CPU en reposo | 0 % | ${CPU_IDLE} %; frames ${FRAMES_BEFORE}→${FRAMES_AFTER} durante ${IDLE_SECONDS} s | CPU del proceso durante intervalo tras ${WARMUP_SECONDS} s de calentamiento; ps /proc | $SHA | $MACHINE |
-| Memoria con un panel | < 60 MB | ${RSS_MIB} MiB RSS | ps -o rss tras primer frame y calentamiento | $SHA | $MACHINE |
-| Retardo tecla→píxel | < 10 ms | ${LATENCY_RESULT} | termctl run window.opacity; reloj hasta el siguiente frame. Proxy de despacho→render, no inyección de tecla física | $SHA | $MACHINE |
+| Memoria con un panel | < 60 MB | ${RSS_MIB} MiB RSS; ${ANON_RESULT} | ps -o rss tras primer frame y calentamiento; smaps_rollup en Linux | $SHA | $MACHINE |
+| Retardo tecla→píxel | < 10 ms | ${LATENCY_RESULT} | termctl list para base; termctl run window.opacity hasta siguiente frame. Cota superior de un proxy IPC→render: incluye arranque de termctl y sondeo de frames cada 10 ms; no es tecla física | $SHA | $MACHINE |
 | cat de 100 MB | no más lento que Alacritty | ${CAT_RESULT} | cat de ${CAT_BYTES} bytes ASCII por PTY; tiempo de escritura/completado medido con CLOCK_MONOTONIC dentro del hijo | $SHA | $MACHINE |
-| Binario con todos los módulos | < 15 MB | ${BIN_MIB} MiB (${BIN_BYTES} bytes) | cargo build -p term-app -p termctl --release --all-features; stat target/release/term | $SHA | $MACHINE |
+| Binario con todos los módulos | < 15 MB | ${BIN_MIB} MiB (${BIN_BYTES} bytes) | cargo build -p term-app -p termctl --release --all-features; stat target/release/term; compilado sin strip | $SHA | $MACHINE |
 
 La fila de latencia no mide una tecla física: no hay API de inyección de teclado en termctl y el banco no envía pulsaciones a ventanas. El proxy IPC→frame incluye el despacho del comando y el render del fotograma. En macOS, repetir el mismo comando; se guarda como DATE-macos.md.
+
+## Pasos macOS
+
+Instalar timeout con brew install coreutils y ejecutar tools/bench/run.sh desde la raíz del repositorio.
 EOF
 
 printf 'Informe: %s\n' "${REPORT#$ROOT/}"
