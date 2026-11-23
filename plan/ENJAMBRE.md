@@ -8,12 +8,12 @@ Se edita y commitea **antes** de lanzar y al terminar un agente. Si unas rutas a
 
 | Sesión | Cuenta (`CLAUDE_CONFIG_DIR`) | Desde | Tope de uso |
 |---|---|---|---|
-| claude principal (2026-11-22, cerrada; retomar desde HANDOFF) | `~/.claude` | 2026-11-22 20:20 | guardia 5 h de la skill (uso: sin datos) |
+| claude principal (2026-11-23) | `~/.claude` | 2026-11-23 | guardia 5 h de la skill (uso: sin datos) |
 
 ## Agentes activos
 
 | Agente | Orquestador | Encargo | Rutas | Worktree | Desde |
 |---|---|---|---|---|---|
-| codex | claude principal | T-9 | `tools/bench/`, `evidence/codex/bench/` | `~/dev/terminal-wt/codex` | 2026-11-22 |
+| codex | claude principal | T-9 | `tools/bench/`, `evidence/codex/bench/` | `~/dev/terminal-wt/codex` | 2026-11-23 (relanzado) |
 
 ## Avisos
