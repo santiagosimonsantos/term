@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 use term_core::{
     Command, Component, Ctx, Event, Handled, Module, ModuleRegistry, MouseButton, MouseEvent,
-    MouseKind, Rect, Scene, Theme, ThemeValue, TokenDecl,
+    MouseKind, Point, Rect, Scene, TextStyle, Theme, ThemeValue, TokenDecl, Weight,
 };
 use term_widgets::{Button, TextMetrics, draw_tab_strip, register_tokens, truncate_ellipsis};
 
@@ -81,6 +81,7 @@ impl Default for TabStrip {
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct Tab {
     title: String,
     active: bool,
@@ -90,14 +91,18 @@ struct Tab {
 struct Hit {
     rect: Rect,
     close_x: f32,
+    close_width: f32,
 }
 
 impl Component for TabStrip {
     fn on_event(&mut self, event: &Event, cx: &mut Ctx) -> Handled {
         match event {
             Event::Bus(ev) if ev.name == "layout.changed" => {
-                self.tabs = parse_tabs(&ev.payload);
-                self.damaged = true;
+                let tabs = parse_tabs(&ev.payload);
+                if self.tabs != tabs {
+                    self.tabs = tabs;
+                    self.damaged = true;
+                }
                 Handled::Yes
             }
             Event::Mouse(mouse) if matches!(mouse.kind, MouseKind::Down(_)) => {
@@ -118,19 +123,16 @@ impl Component for TabStrip {
             ((area.w - TAB_GAP * count.saturating_sub(1) as f32) / count.max(1) as f32).floor();
         let metrics = self.metrics;
         let pad = (metrics.cell_width * 0.75).min(button_width * 0.25);
-        let label_chars =
-            ((button_width - pad * 2.0).max(0.0) / metrics.cell_width).floor() as usize;
         let close_width = metrics.cell_width.min(button_width.max(0.0));
         let mut labels: Vec<String> = self
             .tabs
             .iter()
             .map(|tab| {
-                let title = truncate_ellipsis(
+                truncate_ellipsis(
                     &tab.title,
-                    label_chars.saturating_sub(1) as f32 * metrics.cell_width,
+                    (button_width - pad * 2.0 - close_width).max(0.0),
                     metrics.cell_width,
-                );
-                format!("{title}×")
+                )
             })
             .collect();
         labels.push("+".into());
@@ -149,16 +151,33 @@ impl Component for TabStrip {
             .into_iter()
             .map(|(rect, index)| Hit {
                 rect: Rect::new(rect.x - area.x, rect.y - area.y, rect.w, rect.h),
-                close_x: if index < self.tabs.len() {
-                    rect.x - area.x
-                        + pad
-                        + labels[index].chars().count().saturating_sub(1) as f32
-                            * metrics.cell_width
+                close_x: rect.x + rect.w - area.x - close_width,
+                close_width: if index < self.tabs.len() && close_width >= metrics.cell_width {
+                    close_width
                 } else {
-                    rect.x + rect.w - area.x - close_width
+                    0.0
                 },
             })
             .collect();
+        let fg = theme.color("tabs.fg");
+        for hit in self.hits.iter().take(self.tabs.len()) {
+            if hit.close_width > 0.0 {
+                scene.text(
+                    Point::new(
+                        area.x + hit.close_x,
+                        area.y + ((area.h - metrics.cell_height) * 0.5).max(0.0),
+                    ),
+                    "×",
+                    TextStyle {
+                        family: None,
+                        size: metrics.font_size(),
+                        weight: Weight::Regular,
+                        italic: false,
+                        color: fg,
+                    },
+                );
+            }
+        }
     }
 
     fn damaged(&self) -> bool {
@@ -186,7 +205,8 @@ impl TabStrip {
             return Handled::Yes;
         }
         cx.run(Command::parse(&format!("tab.select {}", index + 1)).unwrap());
-        if middle || (left && mouse.pos.x >= hit.close_x) {
+        let close_hit = mouse.pos.x >= hit.close_x && mouse.pos.x < hit.close_x + hit.close_width;
+        if middle || (left && close_hit) {
             cx.run(Command::parse("pane.close").unwrap());
         }
         Handled::Yes
@@ -208,8 +228,16 @@ fn parse_tabs(payload: &Value) -> Vec<Tab> {
                 .get("title")
                 .and_then(Value::as_str)
                 .filter(|title| !title.is_empty())
-                .or_else(|| active_pane.and_then(|pane| pane["title"].as_str()))
-                .or_else(|| active_pane.and_then(|pane| pane["kind"].as_str()))
+                .or_else(|| {
+                    active_pane
+                        .and_then(|pane| pane["title"].as_str())
+                        .filter(|title| !title.is_empty())
+                })
+                .or_else(|| {
+                    active_pane
+                        .and_then(|pane| pane["kind"].as_str())
+                        .filter(|kind| !kind.is_empty())
+                })
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("Tab {}", i + 1));
             Tab {
@@ -236,7 +264,7 @@ fn button_theme(theme: &Theme) -> Theme {
         ),
         (
             "widget.button.active_fg".into(),
-            ThemeValue::Color(theme.color("ui.tab.active_fg")),
+            ThemeValue::Color(theme.color("tabs.fg")),
         ),
         (
             "widget.button.border".into(),

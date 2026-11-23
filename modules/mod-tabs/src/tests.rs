@@ -103,6 +103,9 @@ fn draws_one_three_and_twenty_tabs_and_hides_single_when_configured() {
                 .collect();
             assert_eq!(fills[2], theme.color("tabs.active"));
             assert_eq!(fills[0], theme.color("tabs.idle"));
+            assert!(scene.prims.iter().any(|prim| {
+                matches!(prim, Prim::Text { text, style, .. } if text.starts_with("Long editor") && style.color == theme.color("tabs.fg") && style.color != theme.color("tabs.active"))
+            }));
         }
         if count == 20 {
             assert!(
@@ -134,7 +137,17 @@ fn draws_one_three_and_twenty_tabs_and_hides_single_when_configured() {
 #[test]
 fn clicks_select_close_and_create_tabs() {
     let mut component = component(false);
-    run_event(&mut component, layout_event(3, 0));
+    run_event(
+        &mut component,
+        Event::Bus(BusEvent {
+            name: "layout.changed".into(),
+            payload: json!({"tabs": [
+                {"active": true, "title": "A", "panes": []},
+                {"active": false, "title": "B", "panes": []},
+                {"active": false, "title": "C", "panes": []}
+            ]}),
+        }),
+    );
     let mut scene = Scene::default();
     component.draw(Rect::new(100.0, 20.0, 500.0, 28.0), &mut scene, &theme());
 
@@ -151,10 +164,22 @@ fn clicks_select_close_and_create_tabs() {
     );
 
     let hit = component.hits[0];
+    let select_only = run_event(
+        &mut component,
+        mouse(
+            Point::new(hit.rect.x + hit.rect.w / 2.0, hit.rect.y + hit.rect.h / 2.0),
+            MouseButton::Left,
+        ),
+    );
+    assert!(matches!(&select_only[..], [Effect::Run(select)] if select.args == ["1"]));
+
     let close = run_event(
         &mut component,
         mouse(
-            Point::new(hit.close_x + 1.0, hit.rect.y + hit.rect.h / 2.0),
+            Point::new(
+                hit.close_x + hit.close_width / 2.0,
+                hit.rect.y + hit.rect.h / 2.0,
+            ),
             MouseButton::Left,
         ),
     );
@@ -183,4 +208,26 @@ fn clicks_select_close_and_create_tabs() {
         ),
     );
     assert!(matches!(&new[..], [Effect::Run(command)] if command.name == "tab.new"));
+}
+
+#[test]
+fn empty_titles_fall_back_to_focused_kind_and_tab_number() {
+    let tabs = parse_tabs(&json!({"tabs": [
+        {"title": "", "active": true, "panes": [{"focused": true, "title": "", "kind": "shell"}]},
+        {"title": "", "active": false, "panes": [{"focused": true, "title": "", "kind": ""}]}
+    ]}));
+    assert_eq!(tabs[0].title, "shell");
+    assert_eq!(tabs[1].title, "Tab 2");
+}
+
+#[test]
+fn unchanged_layout_event_does_not_mark_component_damaged() {
+    let mut component = component(false);
+    let event = layout_event(2, 0);
+    run_event(&mut component, event.clone());
+    let mut scene = Scene::default();
+    component.draw(Rect::new(0.0, 0.0, 400.0, 28.0), &mut scene, &theme());
+    assert!(!component.damaged());
+    run_event(&mut component, event);
+    assert!(!component.damaged());
 }
