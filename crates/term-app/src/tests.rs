@@ -793,3 +793,68 @@ fn components_get_the_font_cell_size_in_their_config() {
         .unwrap();
     assert_eq!(log(&shared)[0], "create panel 9.0x18.0");
 }
+
+type Seen = Rc<RefCell<(Vec<String>, Option<Waker>)>>;
+
+struct Background(Seen);
+
+impl Module for Background {
+    fn name(&self) -> &'static str {
+        "background"
+    }
+
+    fn register(&mut self, reg: &mut ModuleRegistry<'_>) {
+        reg.subscribe("app.sync");
+    }
+
+    fn create(
+        &mut self,
+        _: &str,
+        _: &serde_json::Value,
+        _: &mut Ctx,
+    ) -> Option<Box<dyn Component>> {
+        None
+    }
+
+    fn command(&mut self, _: &Command, _: &mut Ctx) -> Result<(), String> {
+        Err("none".into())
+    }
+
+    fn on_bus(&mut self, ev: &BusEvent, _: &mut Ctx) {
+        self.0.borrow_mut().0.push(ev.name.clone());
+    }
+
+    fn start(&mut self, config: &serde_json::Value, cx: &mut Ctx) {
+        let mut seen = self.0.borrow_mut();
+        seen.0.push(format!("start {config}"));
+        seen.1 = Some(cx.waker());
+    }
+}
+
+#[test]
+fn modules_without_components_start_with_config_and_sync_when_woken() {
+    let seen = Seen::default();
+    let mut loaded = Loaded::default();
+    loaded
+        .config
+        .modules
+        .insert("background".into(), serde_json::json!({"every": 5}));
+    let mut app = App::new(
+        vec![Box::new(Background(seen.clone()))],
+        loaded,
+        PathBuf::from("/nonexistent"),
+        Waker::new(|| {}),
+    );
+    app.start();
+    assert_eq!(seen.borrow().0, [r#"start {"every":5}"#]);
+
+    app.sync_woken_components();
+    assert_eq!(seen.borrow().0.len(), 1);
+
+    let waker = seen.borrow().1.clone().unwrap();
+    waker.wake();
+    app.sync_woken_components();
+    assert_eq!(seen.borrow().0.last().unwrap(), "app.sync");
+    app.sync_woken_components();
+    assert_eq!(seen.borrow().0.len(), 2);
+}
