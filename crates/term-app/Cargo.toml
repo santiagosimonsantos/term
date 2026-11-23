@@ -23,9 +23,10 @@ mod-statusbar = { path = "../../modules/mod-statusbar", optional = true }
 mod-agents = { path = "../../modules/mod-agents", optional = true }
 mod-inbox = { path = "../../modules/mod-inbox", optional = true }
 mod-usage = { path = "../../modules/mod-usage", optional = true }
+mod-video = { path = "../../modules/mod-video", optional = true }
 
 [features]
-default = ["mod-shell", "tabs", "sidebar", "statusbar", "agents", "inbox", "usage"]
+default = ["mod-shell", "tabs", "sidebar", "statusbar", "agents", "inbox", "usage", "video"]
 mod-shell = ["dep:mod-shell"]
 tabs = ["dep:mod-tabs"]
 sidebar = ["dep:mod-sidebar"]
@@ -33,3 +34,4 @@ statusbar = ["dep:mod-statusbar"]
 agents = ["dep:mod-agents"]
 inbox = ["dep:mod-inbox"]
 usage = ["dep:mod-usage"]
+video = ["dep:mod-video"]

@@ -29,6 +29,8 @@ fn modules() -> Vec<Box<dyn Module>> {
         Box::new(mod_inbox::InboxModule::default()),
         #[cfg(feature = "usage")]
         Box::new(mod_usage::UsageModule::default()),
+        #[cfg(feature = "video")]
+        Box::new(mod_video::VideoModule::default()),
     ]
 }
 
