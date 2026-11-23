@@ -52,6 +52,7 @@ El agente abre el PR y avisa «#N listo: ci: ok en <sha>»; **no mezcla**. Tú, 
 2. Ficheros = rutas del encargo; `tools/ci-baseline.txt` no sube.
 3. `verificador` sin FALLA (re-pasada acotada si hubo arreglo, nunca pasada completa repetida).
 4. Sin secretos: `gh pr diff N | grep -iE 'token|secret|password|bearer|sk-ant'`.
+5. `README.md` al día si el encargo cambia algo visible (comandos, atajos, config, barra, herramientas, limitaciones); si no lo hizo el agente, lo actualizas tú al integrar.
 
 Mientras no haya remoto (decisión del usuario, `HANDOFF.md`): mismo flujo con `git merge --ff-only <rama>` en `main` local tras los 4 puntos.
 

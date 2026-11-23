@@ -49,6 +49,7 @@ que llames a `bus send` para contestar. Usa `bus send` solo para avisar a un ter
 - Sin comentarios (como mucho una línea `//` si la intención no es obvia); sin banners ni bloques de rationale.
 - Código mínimo: nada especulativo, sin abstracciones de un solo uso, sin dependencias nuevas que unas líneas resuelvan.
 - Sin secretos ni datos de cuentas en git, logs ni capturas. Sin ids de ticket en el código.
+- `README.md` es el manual del usuario: si tu cambio añade o cambia algo visible (comando, atajo, clave de config, segmento, herramienta, limitación), actualiza su sección en el mismo encargo.
 
 ## Git
 - Trabajas en tu worktree `~/dev/terminal-wt/<agente>` (o `<agente>-<n>` si hay varias instancias tuyas), rama `<agente>/<slug>`, commits pequeños de tus rutas. Solo claude sube a `origin`.
