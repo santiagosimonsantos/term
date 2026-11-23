@@ -113,6 +113,7 @@ impl PlatformApp for Gui {
             gpu.format(),
             fonts(&self.app.font()),
         ));
+        self.app.set_top_inset(ctx.top_inset);
         self.clipboard = Clipboard::new().map_err(|e| log(&e)).ok();
         self.on_wake(ctx);
     }

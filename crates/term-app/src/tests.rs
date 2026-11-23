@@ -1325,3 +1325,17 @@ term.key("ctrl+j", "lua.nuevo")"#,
     assert_eq!(log(&shared), ["cmd probe.ping"]);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn content_area_reserves_top_inset() {
+    let size = Size::new(800.0, 600.0);
+    assert_eq!(
+        content_area(size, 8.0, 0.0),
+        Rect::new(8.0, 8.0, 784.0, 584.0)
+    );
+    assert_eq!(
+        content_area(size, 8.0, 28.0),
+        Rect::new(8.0, 36.0, 784.0, 556.0)
+    );
+    assert_eq!(content_area(size, 0.0, 700.0).h, 0.0);
+}

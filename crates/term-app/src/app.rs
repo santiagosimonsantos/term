@@ -82,6 +82,7 @@ pub struct App {
     component_wakes: Arc<Mutex<HashSet<SlotId>>>,
     module_wakes: Arc<Mutex<HashSet<usize>>>,
     size: Size,
+    top_inset: f32,
     cell: Option<Size>,
     font_size: f32,
     dirty_all: bool,
@@ -134,6 +135,7 @@ impl App {
             component_wakes: Arc::new(Mutex::new(HashSet::new())),
             module_wakes: Arc::new(Mutex::new(HashSet::new())),
             size: Size::new(0.0, 0.0),
+            top_inset: 0.0,
             cell: None,
             font_size,
             dirty_all: true,
@@ -1278,7 +1280,14 @@ impl App {
     }
 
     fn content(&self) -> Rect {
-        Rect::new(0.0, 0.0, self.size.w, self.size.h).inset(self.loaded.config.window.padding)
+        content_area(self.size, self.loaded.config.window.padding, self.top_inset)
+    }
+
+    pub fn set_top_inset(&mut self, top: f32) {
+        if (top - self.top_inset).abs() > f32::EPSILON {
+            self.top_inset = top;
+            self.dirty_all = true;
+        }
     }
 
     /// Redraws only damaged or moved components; the rest reuse their last scene.
@@ -1316,6 +1325,11 @@ impl App {
         self.damaged.clear();
         out
     }
+}
+
+fn content_area(size: Size, padding: f32, top_inset: f32) -> Rect {
+    let area = Rect::new(0.0, top_inset, size.w, (size.h - top_inset).max(0.0));
+    area.inset(padding)
 }
 
 fn as_object(v: &mut serde_json::Value) -> Option<&mut serde_json::Map<String, serde_json::Value>> {
