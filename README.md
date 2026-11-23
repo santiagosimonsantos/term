@@ -133,6 +133,7 @@ Con varias terminales abiertas, `--socket <ruta>` o `TERM_SOCKET` eligen cuál (
 | Ventana y tema | `layout.toggle <zona>`, `layout.overlay <componente>`, `theme.set <nombre>`, `window.opacity <0..1>`, `font.size <n\|+n\|-n\|reset>` (6–72, no se guarda en la config), `app.notify <título> [texto]` |
 | Shell | `shell.new`, `shell.copy`, `shell.paste`, `shell.scroll <n\|top\|bottom>`, `shell.send [--submit] <panel> <texto>` |
 | Agentes | `agents.next-waiting`, `agents.reply <panel\|all> <texto>`, `agents.launch <cuenta> <repo> <rama>`, `agents.resume <cuenta> [<repo>]` |
+| Uso | `usage.open` (abre el panel `usage-panel` como overlay; también como pestaña con `tab.new usage-panel`; `1`–`4` o `←`/`→` cambian el periodo, clic en agente filtra, `esc` cierra) |
 | Grabaciones | `cast.open <fichero>` (requiere `[modules.video] enabled = true`; `space` pausa/sigue, `←`/`→` ±5 s, `+`/`-` velocidad 0,25×–4×) |
 
 ## Herramientas del repo
