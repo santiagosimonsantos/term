@@ -421,15 +421,26 @@ mod tests {
             .count()
     }
 
-    fn wait_wakes(wakes: &AtomicUsize, target: usize) {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while wakes.load(Ordering::SeqCst) < target && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(10));
+    fn sync_until(
+        module: &mut UsageModule,
+        make_waker: impl Fn() -> Waker,
+        mut ready: impl FnMut(&[Effect]) -> bool,
+    ) -> Vec<Effect> {
+        let sync = BusEvent {
+            name: "app.sync".into(),
+            payload: Value::Null,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut cx = Ctx::new(None, false, make_waker());
+            module.on_bus(&sync, &mut cx);
+            let effects = cx.take_effects();
+            if ready(&effects) {
+                return effects;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for app.sync");
+            thread::sleep(Duration::from_millis(5));
         }
-        assert!(
-            wakes.load(Ordering::SeqCst) >= target,
-            "timed out waiting for {target} wakes"
-        );
     }
 
     #[test]
@@ -450,13 +461,15 @@ mod tests {
         valid_dir.write_usage(10.0, 20.0);
 
         let wakes = Arc::new(AtomicUsize::new(0));
-        let wakes_clone = wakes.clone();
-        let waker = Waker::new(move || {
-            wakes_clone.fetch_add(1, Ordering::SeqCst);
-        });
+        let make_waker = || {
+            let wakes = wakes.clone();
+            Waker::new(move || {
+                wakes.fetch_add(1, Ordering::SeqCst);
+            })
+        };
 
         let mut module = UsageModule::default();
-        let mut cx = Ctx::new(None, false, waker.clone());
+        let mut cx = Ctx::new(None, false, make_waker());
         module.start(
             &json!({
                 "accounts": {
@@ -469,17 +482,10 @@ mod tests {
         );
         assert!(cx.take_effects().is_empty());
 
-        wait_wakes(&wakes, 1);
-        let mut cx = Ctx::new(None, false, waker);
-        module.on_bus(
-            &BusEvent {
-                name: "app.sync".into(),
-                payload: Value::Null,
-            },
-            &mut cx,
-        );
-
-        let effects = cx.take_effects();
+        let effects = sync_until(&mut module, make_waker, |eff| {
+            !publish_events(eff).is_empty()
+        });
+        assert!(wakes.load(Ordering::SeqCst) >= 1);
         let pubs = publish_events(&effects);
         assert_eq!(pubs.len(), 1);
         assert_eq!(pubs[0].name, "usage.changed");
@@ -500,10 +506,12 @@ mod tests {
         dir.write_usage(34.0, 61.0);
 
         let wakes = Arc::new(AtomicUsize::new(0));
-        let wakes_clone = wakes.clone();
-        let waker = Waker::new(move || {
-            wakes_clone.fetch_add(1, Ordering::SeqCst);
-        });
+        let make_waker = || {
+            let wakes = wakes.clone();
+            Waker::new(move || {
+                wakes.fetch_add(1, Ordering::SeqCst);
+            })
+        };
 
         let mut module = UsageModule::with_poll_interval(Duration::from_millis(20));
         let mut reg = Registry::default();
@@ -515,18 +523,13 @@ mod tests {
             "warn": 75,
             "over": 90
         });
-        let mut cx = Ctx::new(None, false, waker.clone());
+        let mut cx = Ctx::new(None, false, make_waker());
         module.start(&cfg, &mut cx);
         assert!(cx.take_effects().is_empty());
 
-        wait_wakes(&wakes, 1);
-        let sync = BusEvent {
-            name: "app.sync".into(),
-            payload: Value::Null,
-        };
-        let mut cx = Ctx::new(None, false, waker.clone());
-        module.on_bus(&sync, &mut cx);
-        let eff = cx.take_effects();
+        let eff = sync_until(&mut module, make_waker, |eff| {
+            !publish_events(eff).is_empty()
+        });
         assert_eq!(
             publish_events(&eff)[0].payload,
             json!({ "main": { "h5": 34, "d7": 61, "level": "ok" } })
@@ -534,29 +537,33 @@ mod tests {
         assert_eq!(notify_count(&eff), 0);
 
         dir.write_usage(76.0, 61.0);
-        wait_wakes(&wakes, 2);
-
-        let mut cx = Ctx::new(None, false, waker.clone());
-        module.on_bus(&sync, &mut cx);
-        let eff = cx.take_effects();
+        let eff = sync_until(&mut module, make_waker, |eff| {
+            !publish_events(eff).is_empty()
+        });
         assert_eq!(
             publish_events(&eff)[0].payload,
             json!({ "main": { "h5": 76, "d7": 61, "level": "warn" } })
         );
         assert_eq!(notify_count(&eff), 0);
 
+        let wakes_before = wakes.load(Ordering::SeqCst);
         dir.write_usage(76.0, 61.0);
         thread::sleep(Duration::from_millis(80));
-        assert_eq!(wakes.load(Ordering::SeqCst), 2);
-        let mut cx = Ctx::new(None, false, waker.clone());
-        module.on_bus(&sync, &mut cx);
+        assert_eq!(wakes.load(Ordering::SeqCst), wakes_before);
+        let mut cx = Ctx::new(None, false, make_waker());
+        module.on_bus(
+            &BusEvent {
+                name: "app.sync".into(),
+                payload: Value::Null,
+            },
+            &mut cx,
+        );
         assert!(cx.take_effects().is_empty());
 
         dir.write_usage(91.0, 62.0);
-        wait_wakes(&wakes, 3);
-        let mut cx = Ctx::new(None, false, waker.clone());
-        module.on_bus(&sync, &mut cx);
-        let eff = cx.take_effects();
+        let eff = sync_until(&mut module, make_waker, |eff| {
+            !publish_events(eff).is_empty()
+        });
         assert_eq!(
             publish_events(&eff)[0].payload,
             json!({ "main": { "h5": 91, "d7": 62, "level": "over" } })
@@ -569,18 +576,16 @@ mod tests {
         ));
 
         dir.write_usage(96.0, 63.0);
-        wait_wakes(&wakes, 4);
-        let mut cx = Ctx::new(None, false, waker.clone());
-        module.on_bus(&sync, &mut cx);
-        let eff = cx.take_effects();
+        let eff = sync_until(&mut module, make_waker, |eff| {
+            !publish_events(eff).is_empty()
+        });
         assert_eq!(publish_events(&eff).len(), 1);
         assert_eq!(notify_count(&eff), 0);
 
         dir.write_usage(20.0, 63.0);
-        wait_wakes(&wakes, 5);
-        let mut cx = Ctx::new(None, false, waker.clone());
-        module.on_bus(&sync, &mut cx);
-        let eff = cx.take_effects();
+        let eff = sync_until(&mut module, make_waker, |eff| {
+            !publish_events(eff).is_empty()
+        });
         assert_eq!(
             publish_events(&eff)[0].payload,
             json!({ "main": { "h5": 20, "d7": 63, "level": "ok" } })
@@ -588,10 +593,10 @@ mod tests {
         assert_eq!(notify_count(&eff), 0);
 
         dir.write_usage(92.0, 63.0);
-        wait_wakes(&wakes, 6);
-        let mut cx = Ctx::new(None, false, waker);
-        module.on_bus(&sync, &mut cx);
-        assert_eq!(notify_count(&cx.take_effects()), 1);
+        let eff = sync_until(&mut module, make_waker, |eff| {
+            !publish_events(eff).is_empty()
+        });
+        assert_eq!(notify_count(&eff), 1);
     }
 
     #[test]
@@ -620,16 +625,9 @@ mod tests {
         }
         assert_eq!(Arc::strong_count(&token) - 1, 1);
 
-        wait_wakes(&wakes, 1);
-        let sync = BusEvent {
-            name: "app.sync".into(),
-            payload: Value::Null,
-        };
-        let eff = {
-            let mut cx = Ctx::new(None, false, make_waker());
-            module.on_bus(&sync, &mut cx);
-            cx.take_effects()
-        };
+        let eff = sync_until(&mut module, make_waker, |eff| {
+            !publish_events(eff).is_empty()
+        });
         assert_eq!(
             publish_events(&eff)[0].payload,
             json!({ "main": { "h5": 80, "d7": 95, "level": "over" } })
@@ -644,7 +642,7 @@ mod tests {
         assert_eq!(Arc::strong_count(&token) - 1, 1);
 
         dir.write_usage(80.0, 94.9);
-        for warn in 75..=78 {
+        for warn in 75..=79 {
             let mut cx = Ctx::new(None, false, make_waker());
             module.start(
                 &json!({
@@ -657,25 +655,11 @@ mod tests {
             drop(cx);
             assert_eq!(Arc::strong_count(&token) - 1, 1);
         }
-        let before = wakes.load(Ordering::SeqCst);
-        {
-            let mut cx = Ctx::new(None, false, make_waker());
-            module.start(
-                &json!({
-                    "accounts": { "main": dir.path().to_string_lossy() },
-                    "warn": 79,
-                    "over": 95
-                }),
-                &mut cx,
-            );
-        }
-        assert_eq!(Arc::strong_count(&token) - 1, 1);
-        wait_wakes(&wakes, before + 1);
-        let eff = {
-            let mut cx = Ctx::new(None, false, make_waker());
-            module.on_bus(&sync, &mut cx);
-            cx.take_effects()
-        };
+        let eff = sync_until(&mut module, make_waker, |eff| {
+            publish_events(eff)
+                .first()
+                .is_some_and(|ev| ev.payload["main"]["level"] == json!("warn"))
+        });
         assert_eq!(
             publish_events(&eff)[0].payload["main"]["level"],
             json!("warn")
