@@ -73,6 +73,7 @@ struct Shell {
     ignore_next_text: bool,
     scroll_remainder: f32,
     cell_size: Size,
+    last_area: Option<Rect>,
     cols: u16,
     rows: u16,
     damaged: bool,
@@ -99,6 +100,7 @@ impl Module for ShellModule {
         );
         reg.command("shell.scroll", "Scroll the shell viewport");
         reg.subscribe("app.sync");
+        reg.subscribe("font.changed");
         reg.token("terminal.foreground", None);
         reg.token("terminal.background", None);
         reg.token("terminal.cursor", None);
@@ -285,6 +287,18 @@ impl Component for Shell {
                 }
                 Handled::Yes
             }
+            Event::Bus(event) if event.name == "font.changed" => {
+                if let Some(cell) = parsed_cell_size(&event.payload)
+                    && cell != self.cell_size
+                {
+                    self.cell_size = cell;
+                    self.damaged = true;
+                    if let Some(area) = self.last_area {
+                        self.resize_to_area(area);
+                    }
+                }
+                Handled::Yes
+            }
             Event::Bus(_) => Handled::No,
         }
     }
@@ -302,29 +316,15 @@ impl Component for Shell {
             }
             self.damaged = true;
         }
-        let cols = terminal_dimension(area.w, self.cell_size.w, 2);
-        let rows = terminal_dimension(area.h, self.cell_size.h, 1);
-        if (cols, rows) != (self.cols, self.rows) {
-            let Ok(mut vt) = self.vt.lock() else {
-                return;
-            };
-            vt.resize(cols, rows);
-            drop(vt);
-            let px_w = pixel_dimension(area.w);
-            let px_h = pixel_dimension(area.h);
-            if let Some(pty) = &self.pty {
-                let _ = pty.resize(cols, rows, px_w, px_h);
-            }
-            self.cols = cols;
-            self.rows = rows;
-            self.selection_start = None;
-            self.selection_end = None;
-            if let Ok(mut view) = self.view.lock() {
-                view.selection = None;
-            }
-        }
+        self.last_area = Some(area);
+        self.resize_to_area(area);
         if self.pty.is_none() && self.spawn.is_some() {
-            let result = self.launch(cols, rows, pixel_dimension(area.w), pixel_dimension(area.h));
+            let result = self.launch(
+                self.cols,
+                self.rows,
+                pixel_dimension(area.w),
+                pixel_dimension(area.h),
+            );
             if let Err(error) = result
                 && let Ok(mut vt) = self.vt.lock()
             {
@@ -381,6 +381,31 @@ impl Drop for Shell {
 }
 
 impl Shell {
+    fn resize_to_area(&mut self, area: Rect) {
+        let cols = terminal_dimension(area.w, self.cell_size.w, 2);
+        let rows = terminal_dimension(area.h, self.cell_size.h, 1);
+        if (cols, rows) == (self.cols, self.rows) {
+            return;
+        }
+        let Ok(mut vt) = self.vt.lock() else {
+            return;
+        };
+        vt.resize(cols, rows);
+        drop(vt);
+        let px_w = pixel_dimension(area.w);
+        let px_h = pixel_dimension(area.h);
+        if let Some(pty) = &self.pty {
+            let _ = pty.resize(cols, rows, px_w, px_h);
+        }
+        self.cols = cols;
+        self.rows = rows;
+        self.selection_start = None;
+        self.selection_end = None;
+        if let Ok(mut view) = self.view.lock() {
+            view.selection = None;
+        }
+    }
+
     fn launch(&mut self, cols: u16, rows: u16, px_w: u16, px_h: u16) -> Result<(), String> {
         let Some(mut options) = self.spawn.take() else {
             return Ok(());
@@ -681,16 +706,26 @@ fn pixel_dimension(extent: f32) -> u16 {
     extent.round().clamp(1.0, f32::from(u16::MAX)) as u16
 }
 
+fn cell_dimension(value: &serde_json::Value, key: &str) -> Option<f32> {
+    value
+        .get(key)
+        .and_then(serde_json::Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| (v as f32).clamp(1.0, f32::from(u16::MAX)))
+}
+
 fn configured_cell_size(config: &serde_json::Value) -> Size {
-    let dimension = |key, default| {
-        config
-            .get(key)
-            .and_then(serde_json::Value::as_f64)
-            .filter(|value| value.is_finite() && *value > 0.0)
-            .map(|value| (value as f32).clamp(1.0, f32::from(u16::MAX)))
-            .unwrap_or(default)
-    };
-    Size::new(dimension("cell_width", 8.0), dimension("cell_height", 16.0))
+    Size::new(
+        cell_dimension(config, "cell_width").unwrap_or(8.0),
+        cell_dimension(config, "cell_height").unwrap_or(16.0),
+    )
+}
+
+fn parsed_cell_size(payload: &serde_json::Value) -> Option<Size> {
+    Some(Size::new(
+        cell_dimension(payload, "cell_width")?,
+        cell_dimension(payload, "cell_height")?,
+    ))
 }
 
 fn send_to_target(target: &ShellTarget, text: &str, submit: bool) -> Result<(), String> {
@@ -838,6 +873,7 @@ fn make_shell(
         ignore_next_text: false,
         scroll_remainder: 0.0,
         cell_size: configured_cell_size(config),
+        last_area: None,
         cols: 80,
         rows: 24,
         damaged: true,
@@ -1740,5 +1776,48 @@ mod tests {
             named_key_bytes(NamedKey::Up, vt.modes().application_cursor),
             Some(b"\x1b[A".to_vec())
         );
+    }
+
+    #[test]
+    fn font_changed_doubles_cell_width_and_halves_pty_columns() {
+        let mut module = ShellModule::default();
+        let mut reg = term_core::Registry::default();
+        let name = module.name();
+        module.register(&mut reg.for_module(0, name));
+        assert!(
+            reg.subscribers("font.changed").any(|m| m == 0),
+            "ShellModule should subscribe to font.changed"
+        );
+
+        let theme = Theme::default();
+        let mut config =
+            options("stty -echo; trap 'stty size' WINCH; stty size; printf READY; sleep 2");
+        config["cell_width"] = serde_json::json!(8.0);
+        config["cell_height"] = serde_json::json!(12.0);
+        let mut shell = shell_with(&config, 1, ShellTargets::default());
+        let area = Rect::new(0.0, 0.0, 160.0, 48.0);
+        let mut scene = Scene::default();
+        shell.draw(area, &mut scene, &theme);
+        wait_vt_text(&shell, "READY");
+        wait_vt_text(&shell, "4 20");
+
+        let mut cx = Ctx::new(Some(SlotId(1)), true, Waker::new(|| {}));
+        let handled = shell.on_event(
+            &Event::Bus(BusEvent {
+                name: "font.changed".into(),
+                payload: serde_json::json!({ "cell_width": 16.0, "cell_height": 12.0 }),
+            }),
+            &mut cx,
+        );
+        assert_eq!(handled, Handled::Yes);
+        assert!(shell.damaged());
+        wait_vt_text(&shell, "4 10");
+
+        scene.prims.clear();
+        shell.draw(area, &mut scene, &theme);
+        let Prim::Grid(grid) = &scene.prims[0] else {
+            panic!("expected grid scene");
+        };
+        assert_eq!((grid.cols, grid.rows), (10, 4));
     }
 }
