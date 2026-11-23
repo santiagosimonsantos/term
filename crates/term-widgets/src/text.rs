@@ -27,7 +27,7 @@ pub fn truncate_ellipsis(text: &str, max_width: f32, cell_width: f32) -> String 
     if max_width <= 0.0 || cell_width <= 0.0 {
         return String::new();
     }
-    let max_chars = (max_width / cell_width).floor() as usize;
+    let max_chars = (max_width / cell_width + 1e-4).floor() as usize;
     if max_chars == 0 {
         return String::new();
     }

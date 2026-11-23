@@ -545,6 +545,22 @@ fn badge_truncates_returns_hit_rect_and_uses_theme() {
         &s_full.prims[0],
         Prim::Rect { fill, .. } if *fill == theme.color("ui.surface")
     ));
+
+    let frac = TextMetrics::new(8.4, 16.8);
+    let mut s_esc = Scene::default();
+    draw_badge(
+        &mut s_esc,
+        Rect::new(0.0, 0.0, 80.0, 26.0),
+        &theme,
+        frac,
+        &Badge { text: "esc" },
+    );
+    assert!(
+        s_esc
+            .prims
+            .iter()
+            .any(|p| matches!(p, Prim::Text { text, .. } if text == "esc"))
+    );
 }
 
 #[test]
