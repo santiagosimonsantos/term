@@ -1089,22 +1089,17 @@ fn font_size_updates_cell_publishes_on_change_and_rejects_invalid() {
     for (key, _) in term_platform::default_keys() {
         assert!(KeyChord::parse(key).is_some(), "bad default key {key}");
     }
-    let plus = if cfg!(target_os = "macos") {
-        KeyEvent {
-            key: Key::Char('='),
-            mods: Mods::SUPER,
-            pressed: true,
-            repeat: false,
-        }
-    } else {
-        KeyEvent {
-            key: Key::Char('='),
-            mods: Mods::CTRL,
-            pressed: true,
-            repeat: false,
-        }
-    };
-    app.input(Event::Key(plus));
+    let (plus_key, _) = term_platform::default_keys()
+        .iter()
+        .find(|(_, cmd)| *cmd == "font.size +1")
+        .unwrap();
+    let plus = KeyChord::parse(plus_key).unwrap();
+    app.input(Event::Key(KeyEvent {
+        key: plus.key,
+        mods: plus.mods,
+        pressed: true,
+        repeat: false,
+    }));
     assert_eq!(app.font().size, 19.0);
     assert_eq!(events.borrow().len(), 6);
 
