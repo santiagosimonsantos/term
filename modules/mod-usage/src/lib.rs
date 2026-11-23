@@ -279,14 +279,14 @@ fn threshold(config: &Value, key: &str, default: f64) -> f64 {
 }
 
 fn expand_home(raw: &str) -> PathBuf {
-    if raw == "~" || raw.starts_with("~/") {
-        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-            let mut path = PathBuf::from(home);
-            if let Some(rest) = raw.strip_prefix("~/") {
-                path.push(rest);
-            }
-            return path;
+    if (raw == "~" || raw.starts_with("~/"))
+        && let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+    {
+        let mut path = PathBuf::from(home);
+        if let Some(rest) = raw.strip_prefix("~/") {
+            path.push(rest);
         }
+        return path;
     }
     PathBuf::from(raw)
 }
