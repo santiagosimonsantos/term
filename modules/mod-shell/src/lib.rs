@@ -1,10 +1,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 
@@ -18,7 +16,6 @@ use term_pty::{Pty, SpawnOptions};
 use term_vt::{CursorShape, Palette, Vt};
 
 const DEFAULT_PASTE_TO_FILE: usize = 4096;
-static NEXT_PASTE_FILE: AtomicU64 = AtomicU64::new(1);
 
 type ShellTargets = Arc<Mutex<HashMap<u64, ShellTarget>>>;
 
@@ -95,7 +92,7 @@ impl Module for ShellModule {
         reg.command("shell.paste", "Paste clipboard text into the shell");
         reg.command(
             "shell.send",
-            "Paste text into a shell slot without adding a newline",
+            "Join arguments with spaces and paste to a slot; --submit adds CR; paste files are removed when the shell closes",
         );
         reg.command("shell.scroll", "Scroll the shell viewport");
         reg.subscribe("app.sync");
@@ -166,16 +163,18 @@ impl Module for ShellModule {
                 Ok(())
             }
             "shell.send" => {
+                let submit = cmd.args.first().is_some_and(|arg| arg == "--submit");
+                let slot_index = usize::from(submit);
                 let slot = cmd
                     .args
-                    .first()
-                    .ok_or("usage: shell.send <slot> <text>")?
+                    .get(slot_index)
+                    .ok_or("usage: shell.send [--submit] <slot> <text>")?
                     .parse::<u64>()
                     .map_err(|_| "invalid shell slot")?;
-                if cmd.args.len() < 2 {
-                    return Err("usage: shell.send <slot> <text>".into());
+                if cmd.args.len() < slot_index + 2 {
+                    return Err("usage: shell.send [--submit] <slot> <text>".into());
                 }
-                let text = cmd.args[1..].join(" ");
+                let text = cmd.args[slot_index + 1..].join(" ");
                 let target = self
                     .targets
                     .lock()
@@ -188,7 +187,7 @@ impl Module for ShellModule {
                         temp_files: target.temp_files.clone(),
                     })
                     .ok_or_else(|| format!("no shell at slot {slot}"))?;
-                send_to_target(&target, &text)
+                send_to_target(&target, &text, submit)
             }
             "shell.scroll" => {
                 let action = parse_scroll(cmd.args.first().map(String::as_str).unwrap_or("3"))?;
@@ -372,7 +371,9 @@ impl Shell {
             OsString::from("TERM_PANE"),
             OsString::from(self.slot.to_string()),
         );
-        if let Some(socket) = std::env::var_os("TERM_SOCKET") {
+        if !options.env.contains_key(&OsString::from("TERM_SOCKET"))
+            && let Some(socket) = std::env::var_os("TERM_SOCKET")
+        {
             options.env.insert(OsString::from("TERM_SOCKET"), socket);
         }
         options.cols = cols;
@@ -453,8 +454,9 @@ impl Shell {
     fn write_text(&mut self, text: &str, paste: bool) -> Handled {
         if paste {
             let bracketed = self.vt.lock().is_ok_and(|vt| vt.modes().bracketed_paste);
-            if let Ok(bytes) = paste_bytes(text, self.paste_to_file, bracketed, &self.temp_files) {
-                self.write(&bytes);
+            match paste_bytes(text, self.paste_to_file, bracketed, &self.temp_files) {
+                Ok(bytes) => self.write(&bytes),
+                Err(error) => eprintln!("shell paste: {error}"),
             }
         } else {
             self.write(text.as_bytes());
@@ -661,7 +663,7 @@ fn configured_cell_size(config: &serde_json::Value) -> Size {
     Size::new(dimension("cell_width", 8.0), dimension("cell_height", 16.0))
 }
 
-fn send_to_target(target: &ShellTarget, text: &str) -> Result<(), String> {
+fn send_to_target(target: &ShellTarget, text: &str, submit: bool) -> Result<(), String> {
     let writer = target
         .writer
         .upgrade()
@@ -675,7 +677,10 @@ fn send_to_target(target: &ShellTarget, text: &str) -> Result<(), String> {
         .map_err(|_| "shell terminal poisoned")?
         .modes()
         .bracketed_paste;
-    let bytes = paste_bytes(text, target.paste_to_file, bracketed, &target.temp_files)?;
+    let mut bytes = paste_bytes(text, target.paste_to_file, bracketed, &target.temp_files)?;
+    if submit {
+        bytes.push(b'\r');
+    }
     writer
         .lock()
         .map_err(|_| "shell writer poisoned")?
@@ -702,15 +707,18 @@ fn paste_bytes(
     } else {
         None
     };
-    let payload = path
+    let mut payload = path
         .as_ref()
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|| text.to_owned());
+        .map(|path| path.to_string_lossy().as_bytes().to_vec())
+        .unwrap_or_else(|| text.as_bytes().to_vec());
+    if bracketed && path.is_none() {
+        payload.retain(|byte| *byte >= 0x20 || matches!(*byte, b'\n' | b'\t'));
+    }
     let mut bytes = Vec::with_capacity(payload.len() + if bracketed { 12 } else { 0 });
     if bracketed {
         bytes.extend_from_slice(b"\x1b[200~");
     }
-    bytes.extend_from_slice(payload.as_bytes());
+    bytes.extend_from_slice(&payload);
     if bracketed {
         bytes.extend_from_slice(b"\x1b[201~");
     }
@@ -718,32 +726,13 @@ fn paste_bytes(
 }
 
 fn create_paste_file(text: &str) -> std::io::Result<PathBuf> {
-    for _ in 0..100 {
-        let id = NEXT_PASTE_FILE.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("term-paste-{}-{id}.txt", std::process::id()));
-        let mut file = match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        };
-        let result = file
-            .write_all(text.as_bytes())
-            .and_then(|()| file.set_permissions(std::fs::Permissions::from_mode(0o600)));
-        if let Err(error) = result {
-            let _ = std::fs::remove_file(&path);
-            return Err(error);
-        }
-        return Ok(path);
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        "could not allocate a paste file",
-    ))
+    #[cfg(test)]
+    let test_dir = std::env::temp_dir().join(format!("term-paste-tests-{}", std::process::id()));
+    #[cfg(test)]
+    let dir = Some(test_dir.as_path());
+    #[cfg(not(test))]
+    let dir = None;
+    term_pty::private_file(dir, "term-paste", text.as_bytes())
 }
 
 fn paste_to_file_limit(config: &serde_json::Value) -> usize {
@@ -1088,6 +1077,14 @@ mod tests {
         module.command(&cmd, &mut Ctx::new(None, false, Waker::new(|| {})))
     }
 
+    fn send_submit(module: &mut ShellModule, slot: u64, text: &str) -> Result<(), String> {
+        let cmd = Command::new(
+            "shell.send",
+            vec!["--submit".into(), slot.to_string(), text.to_owned()],
+        );
+        module.command(&cmd, &mut Ctx::new(None, false, Waker::new(|| {})))
+    }
+
     #[test]
     fn text_input_reaches_the_scene_with_a_cursor() {
         let theme = Theme::default();
@@ -1117,6 +1114,17 @@ mod tests {
     }
 
     #[test]
+    fn shell_exports_term_socket_to_the_child_process() {
+        let theme = Theme::default();
+        let mut shell = shell("printf %s \"$TERM_SOCKET\"; sleep 1");
+        shell.spawn.as_mut().unwrap().env.insert(
+            OsString::from("TERM_SOCKET"),
+            OsString::from("/tmp/term-socket-test"),
+        );
+        wait_scene(&mut shell, &theme, "/tmp/term-socket-test");
+    }
+
+    #[test]
     fn shell_send_writes_only_to_the_requested_pty() {
         let theme = Theme::default();
         let mut module = ShellModule::default();
@@ -1140,6 +1148,59 @@ mod tests {
         wait_component_text(shell.as_mut(), &theme, "READY");
         send(&mut module, 53, "message").unwrap();
         wait_component_text(shell.as_mut(), &theme, "^[[200~message^[[201~");
+    }
+
+    #[test]
+    fn shell_send_joins_text_arguments_with_spaces() {
+        let theme = Theme::default();
+        let mut module = ShellModule::default();
+        let config = options("stty raw -echo; printf READY; cat -v");
+        let mut shell = component(&mut module, 56, &config);
+        wait_component_text(shell.as_mut(), &theme, "READY");
+        let cmd = Command::new(
+            "shell.send",
+            vec!["56".into(), "hello".into(), "from".into(), "agent".into()],
+        );
+        module
+            .command(&cmd, &mut Ctx::new(None, false, Waker::new(|| {})))
+            .unwrap();
+        wait_component_text(shell.as_mut(), &theme, "hello from agent");
+    }
+
+    #[test]
+    fn shell_send_strips_escape_controls_inside_bracketed_paste() {
+        let theme = Theme::default();
+        let mut module = ShellModule::default();
+        let config = options("stty raw -echo; printf '\\033[?2004hREADY'; cat -v");
+        let mut shell = component(&mut module, 54, &config);
+        wait_component_text(shell.as_mut(), &theme, "READY");
+        send(&mut module, 54, "before\x1b[201~after").unwrap();
+        let contents = wait_component_text(shell.as_mut(), &theme, "before[201~after");
+        assert!(!contents.contains("before^[[201~after"));
+        assert!(contents.contains("^[[200~before[201~after^[[201~"));
+    }
+
+    #[test]
+    fn clipboard_paste_strips_escape_controls_inside_bracketed_paste() {
+        let theme = Theme::default();
+        let mut shell = shell("stty raw -echo; printf '\\033[?2004hREADY'; cat -v");
+        wait_scene(&mut shell, &theme, "READY");
+        let mut cx = Ctx::new(None, true, Waker::new(|| {}));
+        shell.on_event(&Event::Paste("before\x1b[201~after".into()), &mut cx);
+        let contents = wait_scene(&mut shell, &theme, "before[201~after");
+        assert!(!text(&contents).contains("before^[[201~after"));
+        assert!(text(&contents).contains("^[[200~before[201~after^[[201~"));
+    }
+
+    #[test]
+    fn shell_send_submit_appends_a_carriage_return() {
+        let theme = Theme::default();
+        let mut module = ShellModule::default();
+        let config = options("stty raw -echo; printf READY; cat -v");
+        let mut shell = component(&mut module, 55, &config);
+        wait_component_text(shell.as_mut(), &theme, "READY");
+        send_submit(&mut module, 55, "message").unwrap();
+        wait_component_text(shell.as_mut(), &theme, "message^M");
     }
 
     #[test]
@@ -1170,12 +1231,9 @@ mod tests {
             .clone();
         assert!(contents.contains(path.to_str().unwrap()));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "large message");
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
         drop(shell);
         assert!(!path.exists());
+        std::fs::remove_dir(path.parent().unwrap()).unwrap();
     }
 
     #[test]

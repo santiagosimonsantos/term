@@ -1,14 +1,15 @@
 use std::collections::HashMap;
 use std::ffi::{CStr, OsStr, OsString};
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -17,6 +18,79 @@ const TIOCSCTTY: libc::c_ulong = 0x20007461;
 #[cfg(not(target_os = "macos"))]
 const TIOCSCTTY: libc::c_ulong = libc::TIOCSCTTY as libc::c_ulong;
 static PTSNAME_LOCK: Mutex<()> = Mutex::new(());
+static PRIVATE_FILE_ID: AtomicU64 = AtomicU64::new(1);
+
+pub fn private_file(
+    dir: Option<&std::path::Path>,
+    prefix: &str,
+    bytes: &[u8],
+) -> io::Result<PathBuf> {
+    let custom_dir = dir.is_some();
+    let dir = dir.map(PathBuf::from);
+    #[cfg(target_os = "linux")]
+    let dir = match dir {
+        Some(dir) => dir,
+        None => PathBuf::from(
+            std::env::var_os("XDG_RUNTIME_DIR")
+                .filter(|path| !path.is_empty())
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::NotFound, "XDG_RUNTIME_DIR is not set")
+                })?,
+        )
+        .join("term/paste"),
+    };
+    #[cfg(not(target_os = "linux"))]
+    let dir = dir.unwrap_or_else(std::env::temp_dir);
+    if custom_dir {
+        fs::create_dir_all(&dir)?;
+    }
+    #[cfg(target_os = "linux")]
+    fs::create_dir_all(&dir)?;
+    let metadata = fs::symlink_metadata(&dir)?;
+    if !metadata.is_dir() || metadata.uid() != unsafe { libc::geteuid() } {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "private file directory is not owned by the current user",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    #[cfg(not(target_os = "linux"))]
+    if custom_dir {
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    } else if metadata.permissions().mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "private file directory is accessible by others",
+        ));
+    }
+    for _ in 0..100 {
+        let id = PRIVATE_FILE_ID.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("{prefix}-{}-{id}", std::process::id()));
+        let mut file = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        let result = file
+            .write_all(bytes)
+            .and_then(|()| file.set_permissions(fs::Permissions::from_mode(0o600)));
+        if let Err(error) = result {
+            let _ = fs::remove_file(&path);
+            return Err(error);
+        }
+        return Ok(path);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate a private file",
+    ))
+}
 
 pub struct SpawnOptions {
     pub program: Option<OsString>,
@@ -173,10 +247,12 @@ fn resize_fd(fd: libc::c_int, cols: u16, rows: u16, px_w: u16, px_h: u16) -> io:
 
 #[cfg(test)]
 mod tests {
-    use super::{Pty, SpawnOptions};
+    use super::{Pty, SpawnOptions, private_file};
     use std::ffi::OsString;
+    use std::fs;
     use std::io::{self, Read};
     use std::os::fd::AsRawFd;
+    use std::os::unix::fs::PermissionsExt;
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -267,5 +343,22 @@ mod tests {
         pty.write(b"printf '%s\\n' \"$TERM\"; exit\n").unwrap();
         let output = reader_thread.join().unwrap().unwrap();
         assert!(String::from_utf8_lossy(&output).contains("xterm-256color"));
+    }
+
+    #[test]
+    fn private_file_uses_private_permissions() {
+        let dir = std::env::temp_dir().join(format!("term-pty-private-{}", std::process::id()));
+        let path = private_file(Some(&dir), "term-pty-private", b"private contents").unwrap();
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"private contents");
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 }
