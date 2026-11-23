@@ -190,3 +190,203 @@ pub fn draw_heatmap(scene: &mut Scene, area: Rect, theme: &Theme, map: &Heatmap<
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MiniBars<'a> {
+    pub values: &'a [f32],
+    pub color_token: &'a str,
+}
+
+pub fn draw_mini_bars(scene: &mut Scene, area: Rect, theme: &Theme, bars: &MiniBars<'_>) {
+    if bars.values.is_empty() || area.w < 1.0 || area.h < 1.0 {
+        return;
+    }
+    let bins = downsample_max(bars.values, (area.w.floor() as usize).max(1));
+    let max = bins.iter().copied().fold(0.0f32, f32::max);
+    if max <= 0.0 {
+        return;
+    }
+    let n = bins.len();
+    let gap = if n <= 1 {
+        0.0
+    } else if area.w / n as f32 >= 4.0 {
+        2.0
+    } else if area.w / n as f32 >= 2.0 {
+        1.0
+    } else {
+        0.0
+    };
+    let bar_w = ((area.w - gap * (n - 1) as f32) / n as f32).max(1.0);
+    let fill = theme.color(bars.color_token);
+    let radius = (bar_w * 0.25).min(2.0);
+    for (i, v) in bins.iter().copied().enumerate() {
+        if v <= 0.0 {
+            continue;
+        }
+        let x = area.x + i as f32 * (bar_w + gap);
+        let w = bar_w.min((area.x + area.w - x).max(0.0));
+        if w <= 0.0 {
+            break;
+        }
+        let h = ((v / max).clamp(0.0, 1.0) * area.h).max(2.0f32.min(area.h));
+        scene.push(Prim::Rect {
+            rect: Rect::new(x, area.y + area.h - h, w, h),
+            fill,
+            radius,
+            border: None,
+        });
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BiDirBars<'a> {
+    pub up: &'a [f32],
+    pub down: &'a [f32],
+}
+
+pub fn draw_bidir_bars(scene: &mut Scene, area: Rect, theme: &Theme, bars: &BiDirBars<'_>) {
+    if area.w < 1.0 || area.h < 2.0 {
+        return;
+    }
+    let mid_y = (area.y + area.h * 0.5).floor();
+    scene.push(Prim::Line {
+        from: Point::new(area.x, mid_y),
+        to: Point::new(area.x + area.w, mid_y),
+        width: 1.0,
+        color: theme.color("widget.card.border"),
+    });
+    let len = bars.up.len().max(bars.down.len());
+    if len == 0 {
+        return;
+    }
+    let max_bins = (area.w.floor() as usize).max(1);
+    let mut up_padded = vec![0.0f32; len];
+    let mut down_padded = vec![0.0f32; len];
+    for (dst, &src) in up_padded.iter_mut().zip(bars.up.iter()) {
+        if src.is_finite() && src > 0.0 {
+            *dst = src;
+        }
+    }
+    for (dst, &src) in down_padded.iter_mut().zip(bars.down.iter()) {
+        if src.is_finite() && src > 0.0 {
+            *dst = src;
+        }
+    }
+    let up_bins = downsample_max(&up_padded, max_bins);
+    let down_bins = downsample_max(&down_padded, max_bins);
+    let n = up_bins.len();
+    let up_max = up_bins.iter().copied().fold(0.0f32, f32::max);
+    let down_max = down_bins.iter().copied().fold(0.0f32, f32::max);
+    let up_avail = (mid_y - area.y - 1.0).max(0.0);
+    let down_avail = (area.y + area.h - mid_y - 1.0).max(0.0);
+    let gap = if n <= 1 {
+        0.0
+    } else if area.w / n as f32 >= 5.0 {
+        2.0
+    } else if area.w / n as f32 >= 2.5 {
+        1.0
+    } else {
+        0.0
+    };
+    let bar_w = ((area.w - gap * (n - 1) as f32) / n as f32).max(1.0);
+    let up_color = theme.color("chart.input");
+    let down_color = theme.color("chart.output");
+    let radius = (bar_w * 0.2).min(2.0);
+    for i in 0..n {
+        let x = area.x + i as f32 * (bar_w + gap);
+        let w = bar_w.min((area.x + area.w - x).max(0.0));
+        if w <= 0.0 {
+            break;
+        }
+        if up_max > 0.0 && up_avail >= 1.0 && up_bins[i] > 0.0 {
+            let h = ((up_bins[i] / up_max).clamp(0.0, 1.0) * up_avail).max(2.0f32.min(up_avail));
+            scene.push(Prim::Rect {
+                rect: Rect::new(x, mid_y - 1.0 - h, w, h),
+                fill: up_color,
+                radius,
+                border: None,
+            });
+        }
+        if down_max > 0.0 && down_avail >= 1.0 && down_bins[i] > 0.0 {
+            let h = ((down_bins[i] / down_max).clamp(0.0, 1.0) * down_avail)
+                .max(2.0f32.min(down_avail));
+            scene.push(Prim::Rect {
+                rect: Rect::new(x, mid_y + 1.0, w, h),
+                fill: down_color,
+                radius,
+                border: None,
+            });
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StackedSegment<'a> {
+    pub value: f32,
+    pub color_token: &'a str,
+}
+
+pub fn draw_stacked_bar(
+    scene: &mut Scene,
+    area: Rect,
+    theme: &Theme,
+    segments: &[StackedSegment<'_>],
+) {
+    if area.w <= 0.0 || area.h <= 0.0 {
+        return;
+    }
+    let positive: Vec<&StackedSegment<'_>> = segments
+        .iter()
+        .filter(|s| s.value.is_finite() && s.value > 0.0)
+        .collect();
+    let total: f32 = positive.iter().map(|s| s.value).sum();
+    let radius = (area.h * 0.4).min(3.0);
+    if positive.is_empty() || total <= 0.0 {
+        scene.push(Prim::Rect {
+            rect: area,
+            fill: theme.color("widget.bar.track"),
+            radius,
+            border: None,
+        });
+        return;
+    }
+    let gap = if positive.len() > 1 && area.w > positive.len() as f32 * 4.0 {
+        2.0
+    } else {
+        0.0
+    };
+    let usable_w = (area.w - gap * (positive.len() - 1) as f32).max(0.0);
+    let mut x = area.x;
+    for (idx, seg) in positive.iter().enumerate() {
+        let is_last = idx + 1 == positive.len();
+        let w = if is_last {
+            (area.x + area.w - x).max(0.0)
+        } else {
+            (usable_w * (seg.value / total))
+                .max(1.0)
+                .min((area.x + area.w - x).max(0.0))
+        };
+        if w > 0.0 {
+            scene.push(Prim::Rect {
+                rect: Rect::new(x, area.y, w, area.h),
+                fill: theme.color(seg.color_token),
+                radius,
+                border: None,
+            });
+            x += w + gap;
+        }
+    }
+}
+
+fn downsample_max(values: &[f32], max_bins: usize) -> Vec<f32> {
+    let clean = |v: f32| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+    if values.len() <= max_bins {
+        return values.iter().copied().map(clean).collect();
+    }
+    let mut out = vec![0.0f32; max_bins];
+    for (i, &v) in values.iter().enumerate() {
+        let bin = (i * max_bins) / values.len();
+        out[bin] = out[bin].max(clean(v));
+    }
+    out
+}

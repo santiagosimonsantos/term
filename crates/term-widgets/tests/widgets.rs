@@ -2,9 +2,10 @@ use std::collections::HashMap;
 
 use term_core::{Color, Prim, Rect, Registry, Scene, Theme, ThemeValue};
 use term_widgets::{
-    Badge, BarItem, BigNumber, Button, Card, Heatmap, ListItem, SelectList, Sparkline, TOKENS,
-    Table, TextMetrics, draw_badge, draw_bars, draw_big_number, draw_button, draw_card,
-    draw_heatmap, draw_list, draw_sparkline, draw_tab_strip, draw_table, register_tokens,
+    Badge, BarItem, BiDirBars, BigNumber, Button, Card, Heatmap, ListItem, MiniBars, SelectList,
+    Sparkline, StackedSegment, TOKENS, Table, TextMetrics, draw_badge, draw_bars, draw_bidir_bars,
+    draw_big_number, draw_button, draw_card, draw_heatmap, draw_list, draw_mini_bars,
+    draw_sparkline, draw_stacked_bar, draw_tab_strip, draw_table, register_tokens,
     truncate_ellipsis,
 };
 
@@ -543,5 +544,104 @@ fn badge_truncates_returns_hit_rect_and_uses_theme() {
     assert!(matches!(
         &s_full.prims[0],
         Prim::Rect { fill, .. } if *fill == theme.color("ui.surface")
+    ));
+}
+
+#[test]
+fn mini_bidir_and_stacked_bars_stay_within_bounds_and_use_theme() {
+    let m = TextMetrics::new(8.0, 16.0);
+    let area = Rect::new(10.0, 20.0, 120.0, 48.0);
+    let theme = populated_theme();
+
+    let mut s_mini_empty = Scene::default();
+    draw_mini_bars(
+        &mut s_mini_empty,
+        area,
+        &empty_theme(),
+        &MiniBars {
+            values: &[1.0, 0.0, f32::NAN, 4.0, 2.0],
+            color_token: "chart.output",
+        },
+    );
+    assert_eq!(s_mini_empty.prims.len(), 3);
+    assert_scene_within(&s_mini_empty, area, false, m);
+    assert_all_colors_transparent(&s_mini_empty);
+
+    let many: Vec<f32> = (1..=200).map(|i| i as f32).collect();
+    let mut s_mini_dense = Scene::default();
+    draw_mini_bars(
+        &mut s_mini_dense,
+        Rect::new(0.0, 0.0, 40.0, 24.0),
+        &theme,
+        &MiniBars {
+            values: &many,
+            color_token: "chart.input",
+        },
+    );
+    assert_eq!(s_mini_dense.prims.len(), 40);
+    assert_scene_within(&s_mini_dense, Rect::new(0.0, 0.0, 40.0, 24.0), false, m);
+
+    let mut s_bidir = Scene::default();
+    draw_bidir_bars(
+        &mut s_bidir,
+        area,
+        &theme,
+        &BiDirBars {
+            up: &[10.0, 0.0, 30.0, 15.0],
+            down: &[2.0, 5.0, 0.0, 1.0],
+        },
+    );
+    assert!(matches!(s_bidir.prims[0], Prim::Line { .. }));
+    assert_eq!(s_bidir.prims.len(), 1 + 3 + 3);
+    assert_scene_within(&s_bidir, area, false, m);
+    let fills: Vec<Color> = s_bidir
+        .prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Rect { fill, .. } => Some(*fill),
+            _ => None,
+        })
+        .collect();
+    assert!(fills.contains(&theme.color("chart.input")));
+    assert!(fills.contains(&theme.color("chart.output")));
+
+    let mut s_bidir_empty = Scene::default();
+    draw_bidir_bars(
+        &mut s_bidir_empty,
+        area,
+        &empty_theme(),
+        &BiDirBars {
+            up: &[1.0],
+            down: &[1.0],
+        },
+    );
+    assert_all_colors_transparent(&s_bidir_empty);
+
+    let bar_area = Rect::new(4.0, 8.0, 100.0, 8.0);
+    let mut s_stack = Scene::default();
+    draw_stacked_bar(
+        &mut s_stack,
+        bar_area,
+        &theme,
+        &[
+            StackedSegment {
+                value: 60.0,
+                color_token: "chart.input",
+            },
+            StackedSegment {
+                value: 40.0,
+                color_token: "chart.output",
+            },
+        ],
+    );
+    assert_eq!(s_stack.prims.len(), 2);
+    assert_scene_within(&s_stack, bar_area, false, m);
+
+    let mut s_stack_zero = Scene::default();
+    draw_stacked_bar(&mut s_stack_zero, bar_area, &theme, &[]);
+    assert_eq!(s_stack_zero.prims.len(), 1);
+    assert!(matches!(
+        &s_stack_zero.prims[0],
+        Prim::Rect { fill, .. } if *fill == theme.color("ui.bg")
     ));
 }

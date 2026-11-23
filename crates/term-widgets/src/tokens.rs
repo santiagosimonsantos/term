@@ -129,6 +129,14 @@ pub const TOKENS: &[TokenDecl] = &[
         name: "widget.badge.border",
         fallback: Some("ui.border.idle"),
     },
+    TokenDecl {
+        name: "chart.input",
+        fallback: Some("ui.muted"),
+    },
+    TokenDecl {
+        name: "chart.output",
+        fallback: Some("ui.accent"),
+    },
 ];
 
 pub fn register_tokens(reg: &mut ModuleRegistry<'_>) {
