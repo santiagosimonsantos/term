@@ -38,7 +38,7 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 
 | Id | Qué | Dueño | Criterio observable | Estado |
 |---|---|---|---|---|
-| L-1 | `mod-tabs`: tira de pestañas en la cabecera del `Stack` (tanda 2b) | codex | 3 pestañas visibles; clic cambia y cierra; `hide_single` | en curso (codex) |
+| L-1 | `mod-tabs`: tira de pestañas en la cabecera del `Stack` (tanda 2b) | codex | 3 pestañas visibles; clic cambia y cierra; `hide_single` | hecho (c850a99) |
 | L-2 | `mod-statusbar`: segmentos `title`, `tabs`, `clock` configurables (tanda 2b) | agy | barra con tokens propios en el tema; CPU en reposo sigue en 0 % | hecho (160b433) |
 | L-3 | `mod-sidebar`: lista de pestañas y paneles (tanda 2b) | agy | `layout.toggle sidebar` por tecla y por `termctl`; clic enfoca el panel | hecho (20fdd4c) |
 | L-4 | Árbol de paneles en `term-app`: `tab.*`, `pane.*`, evento `layout.changed`, atajos por defecto; `mod-shell` publica `pane.title`/`pane.exited` (tanda 2a) | codex | crear/cerrar/mover pestañas y divisiones con teclas y `termctl`; atajo nuevo en `config.toml` sin reiniciar | hecho (58840ae) |
