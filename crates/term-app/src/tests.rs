@@ -292,6 +292,69 @@ fn pane_split_focus_and_close_update_the_active_tab() {
 }
 
 #[test]
+fn closing_a_grabbed_pane_does_not_swallow_later_mouse_events() {
+    let (mut app, shared) = app_with(with_sidebar(), &[]);
+    app.frame(SIZE);
+    app.run(Command::parse("pane.split right").unwrap())
+        .unwrap();
+    let grabbed = app.focus.unwrap();
+    let mouse = |x, kind| {
+        Event::Mouse(MouseEvent {
+            pos: Point::new(x, 10.0),
+            kind,
+            mods: Mods::NONE,
+        })
+    };
+    app.input(mouse(350.0, MouseKind::Down(MouseButton::Left)));
+    assert_eq!(app.grab, Some(grabbed));
+    app.run(Command::parse("pane.close").unwrap()).unwrap();
+    assert_eq!(app.grab, None);
+    app.input(mouse(150.0, MouseKind::Up(MouseButton::Left)));
+    app.input(mouse(150.0, MouseKind::Move));
+    let log = log(&shared);
+    assert_eq!(log.iter().filter(|line| line.contains("mouse")).count(), 3);
+    assert!(log.iter().any(|line| line.starts_with("probe mouse 50 10")));
+}
+
+#[test]
+fn directional_focus_requires_perpendicular_overlap() {
+    let (mut app, _) = app_with(with_sidebar(), &[]);
+    let first = app.focus.unwrap();
+    app.run(Command::parse("pane.split right").unwrap())
+        .unwrap();
+    app.run(Command::parse("pane.split down").unwrap()).unwrap();
+    app.set_focus(Some(first));
+    assert!(app.run(Command::parse("pane.focus down").unwrap()).is_err());
+    assert_eq!(app.focus, Some(first));
+}
+
+#[test]
+fn closing_an_inactive_tab_preserves_sidebar_and_overlay_focus() {
+    let (mut app, _) = app_with(with_sidebar(), &[]);
+    app.run(Command::parse("tab.new").unwrap()).unwrap();
+    let inactive = app.focus.unwrap();
+    app.run(Command::parse("tab.select 1").unwrap()).unwrap();
+    let sidebar = match &app.layout.zones[0].node {
+        Node::Slot(slot) => *slot,
+        _ => panic!("sidebar is not a slot"),
+    };
+    app.set_focus(Some(sidebar));
+    app.close_pane_anywhere(inactive);
+    assert_eq!(app.focus, Some(sidebar));
+
+    app.run(Command::parse("tab.new").unwrap()).unwrap();
+    let saved = app.focus.unwrap();
+    app.run(Command::parse("layout.overlay panel").unwrap())
+        .unwrap();
+    let overlay_focus = app.focus;
+    app.close_pane_anywhere(saved);
+    assert_eq!(app.focus, overlay_focus);
+    assert_eq!(app.focus_before_overlay, Some(SlotId(1)));
+    app.input(key("esc"));
+    assert_eq!(app.focus, Some(SlotId(1)));
+}
+
+#[test]
 fn default_tab_shortcut_works_and_layout_events_describe_changes() {
     let (mut app, shared) = app_with_layout_listener(with_sidebar());
     let Node::Stack {

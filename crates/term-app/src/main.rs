@@ -113,6 +113,7 @@ impl PlatformApp for Gui {
             }
         }
         self.app.serve(&self.requests);
+        self.app.sync_woken_components();
         self.settle(ctx);
     }
 

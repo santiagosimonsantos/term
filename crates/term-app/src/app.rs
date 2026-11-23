@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use term_config::{Config, LayoutConfig, Loaded};
@@ -44,6 +45,7 @@ const MAX_CHAINED_COMMANDS: usize = 64;
 const MAX_REQUESTS_PER_WAKE: usize = 32;
 const HEADER_SIZE: f32 = 28.0;
 const COMPONENT_SYNC: &str = "app.sync";
+type PaneBounds = (f32, f32, f32, f32);
 
 struct Instance {
     module: usize,
@@ -69,6 +71,7 @@ pub struct App {
     opacity: f32,
     keys: Vec<(KeyChord, Command)>,
     waker: Waker,
+    component_wakes: Arc<Mutex<HashSet<SlotId>>>,
     size: Size,
     cell: Option<Size>,
     dirty_all: bool,
@@ -116,6 +119,7 @@ impl App {
             keys: Vec::new(),
             loaded,
             waker,
+            component_wakes: Arc::new(Mutex::new(HashSet::new())),
             size: Size::new(0.0, 0.0),
             cell: None,
             dirty_all: true,
@@ -188,14 +192,7 @@ impl App {
         self.layout = self.build_layout(&cfg, &mut pool);
         self.layout.overlay = overlay;
         for s in pool {
-            self.instances.remove(&s);
-            self.titles.remove(&s);
-            if self.grab == Some(s) {
-                self.grab = None;
-            }
-            if self.focus_before_overlay == Some(s) {
-                self.focus_before_overlay = first_slot(&self.layout.center);
-            }
+            self.remove_instance(s);
             if self.focus == Some(s) {
                 self.focus = None;
                 self.set_focus(first_slot(&self.layout.center));
@@ -304,7 +301,7 @@ impl App {
             obj.insert("cell_width".into(), cell.w.into());
             obj.insert("cell_height".into(), cell.h.into());
         }
-        let mut cx = Ctx::new(Some(slot), false, self.waker.clone());
+        let mut cx = Ctx::new(Some(slot), false, self.component_waker(slot));
         let comp = self.modules[module].create(kind, &config, &mut cx)?;
         self.instances.insert(
             slot,
@@ -603,6 +600,10 @@ impl App {
     }
 
     fn close_tab(&mut self, index: usize) {
+        self.close_tab_inner(index, false);
+    }
+
+    fn close_tab_inner(&mut self, index: usize, preserve_focus: bool) {
         let node = if let Node::Stack {
             active, children, ..
         } = &mut self.layout.center
@@ -628,7 +629,7 @@ impl App {
             self.exit_requested = true;
             self.set_focus(None);
             self.waker.wake();
-        } else {
+        } else if !preserve_focus {
             let active = self.active_tab().unwrap_or(0);
             self.set_focus(self.tab_focus.get(active).copied().flatten());
         }
@@ -639,49 +640,73 @@ impl App {
         let Some(active) = self.active_tab() else {
             return;
         };
+        self.close_pane_in_tab(active, slot, self.focus != Some(slot));
+    }
+
+    fn close_pane_in_tab(&mut self, index: usize, slot: SlotId, preserve_focus: bool) {
+        let was_focused = self.focus == Some(slot);
         let removed = self
-            .tab_node_mut(active)
+            .tab_node_mut(index)
             .is_some_and(|node| remove_slot(node, slot));
         if !removed {
             return;
         }
-        self.instances.remove(&slot);
-        self.titles.remove(&slot);
+        self.remove_instance(slot);
         if self
-            .tab_node(active)
+            .tab_node(index)
             .is_some_and(|node| pane_slots(node).is_empty())
         {
-            self.close_tab(active);
+            self.close_tab_inner(index, preserve_focus);
             return;
         }
         let replacement = self
             .tab_focus
-            .get(active)
+            .get(index)
             .copied()
             .flatten()
             .filter(|focus| {
                 *focus != slot
                     && self
-                        .tab_node(active)
+                        .tab_node(index)
                         .is_some_and(|node| contains_slot(node, *focus))
             })
-            .or_else(|| self.tab_node(active).and_then(first_slot));
-        self.tab_focus[active] = replacement;
-        if self.focus == Some(slot) {
+            .or_else(|| self.tab_node(index).and_then(first_slot));
+        self.tab_focus[index] = replacement;
+        if was_focused {
             self.set_focus(replacement);
         }
         self.mark_layout_changed();
     }
 
+    fn remove_instance(&mut self, slot: SlotId) {
+        self.instances.remove(&slot);
+        self.titles.remove(&slot);
+        self.damaged.remove(&slot);
+        if self.grab == Some(slot) {
+            self.grab = None;
+        }
+        if self.focus_before_overlay == Some(slot) {
+            self.focus_before_overlay = self.fallback_pane();
+        }
+    }
+
     fn remove_instances(&mut self, node: &Node) {
         for slot in pane_slots(node) {
-            self.instances.remove(&slot);
-            self.titles.remove(&slot);
-            self.damaged.remove(&slot);
-            if self.grab == Some(slot) {
-                self.grab = None;
-            }
+            self.remove_instance(slot);
         }
+    }
+
+    fn fallback_pane(&self) -> Option<SlotId> {
+        let Node::Stack {
+            active, children, ..
+        } = &self.layout.center
+        else {
+            return first_slot(&self.layout.center);
+        };
+        children
+            .get(*active)
+            .and_then(first_slot)
+            .or_else(|| children.iter().find_map(first_slot))
     }
 
     fn mark_layout_changed(&mut self) {
@@ -696,10 +721,7 @@ impl App {
         let mut gone = Vec::new();
         slots(&o.node, &mut gone);
         for s in &gone {
-            self.instances.remove(s);
-        }
-        if self.grab.is_some_and(|g| gone.contains(&g)) {
-            self.grab = None;
+            self.remove_instance(*s);
         }
         let back = self.focus_before_overlay.take();
         self.set_focus(back);
@@ -797,44 +819,8 @@ impl App {
             _ => None,
         };
         if let Some(index) = index {
-            let was_focused = self.focus == Some(slot);
-            let active = self.active_tab();
-            if active == Some(index) {
-                self.close_pane(slot);
-                return;
-            }
-            let removed = self
-                .tab_node_mut(index)
-                .is_some_and(|node| remove_slot(node, slot));
-            if !removed {
-                return;
-            }
-            self.instances.remove(&slot);
-            self.titles.remove(&slot);
-            if self
-                .tab_node(index)
-                .is_some_and(|node| pane_slots(node).is_empty())
-            {
-                self.close_tab(index);
-            } else {
-                let retained = self
-                    .tab_focus
-                    .get(index)
-                    .copied()
-                    .flatten()
-                    .filter(|focus| {
-                        *focus != slot
-                            && self
-                                .tab_node(index)
-                                .is_some_and(|node| contains_slot(node, *focus))
-                    });
-                let replacement = retained.or_else(|| self.tab_node(index).and_then(first_slot));
-                self.tab_focus[index] = replacement;
-                if was_focused {
-                    self.set_focus(self.tab_focus[index]);
-                }
-                self.mark_layout_changed();
-            }
+            let preserve_focus = self.active_tab() != Some(index) || self.focus != Some(slot);
+            self.close_pane_in_tab(index, slot, preserve_focus);
         }
     }
 
@@ -888,29 +874,49 @@ impl App {
         }
     }
 
-    fn sync_components(&mut self) {
-        let modules: HashSet<_> = self.registry.subscribers(COMPONENT_SYNC).collect();
-        let slots: Vec<_> = self
-            .instances
-            .iter()
-            .filter(|(_, instance)| modules.contains(&instance.module))
-            .map(|(slot, _)| *slot)
-            .collect();
+    pub fn sync_woken_components(&mut self) {
+        let slots: Vec<_> = {
+            let mut wakes = self
+                .component_wakes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            wakes.drain().collect()
+        };
         let event = Event::Bus(BusEvent {
             name: COMPONENT_SYNC.into(),
             payload: Value::Null,
         });
         for slot in slots {
-            self.send(slot, &event);
+            let subscribed = self.instances.get(&slot).is_some_and(|instance| {
+                self.registry
+                    .subscribers(COMPONENT_SYNC)
+                    .any(|m| m == instance.module)
+            });
+            if subscribed {
+                self.send(slot, &event);
+            }
         }
+    }
+
+    fn component_waker(&self, slot: SlotId) -> Waker {
+        let wakes = self.component_wakes.clone();
+        let app_waker = self.waker.clone();
+        Waker::new(move || {
+            wakes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(slot);
+            app_waker.wake();
+        })
     }
 
     fn call(&mut self, slot: SlotId, ev: &Event) -> (Handled, Vec<Effect>) {
         let focused = self.focus == Some(slot);
+        let waker = self.component_waker(slot);
         let Some(inst) = self.instances.get_mut(&slot) else {
             return (Handled::No, Vec::new());
         };
-        let mut cx = Ctx::new(Some(slot), focused, self.waker.clone());
+        let mut cx = Ctx::new(Some(slot), focused, waker);
         let h = inst.comp.on_event(ev, &mut cx);
         (h, cx.take_effects())
     }
@@ -1024,7 +1030,6 @@ impl App {
 
     /// Redraws only damaged or moved components; the rest reuse their last scene.
     pub fn frame(&mut self, size: Size) -> Scene {
-        self.sync_components();
         if size != self.size {
             self.size = size;
             self.dirty_all = true;
@@ -1218,40 +1223,68 @@ fn adjacent_slot(slots: &[SlotId], current: SlotId, delta: isize) -> Option<Slot
 }
 
 fn directional_slot(node: &Node, current: SlotId, direction: &str) -> Option<SlotId> {
-    let mut bounds = Vec::new();
+    let mut bounds: Vec<(SlotId, PaneBounds)> = Vec::new();
     pane_bounds(node, (0.0, 0.0, 1.0, 1.0), &mut bounds);
-    let (_, x, y) = *bounds.iter().find(|(slot, _, _)| *slot == current)?;
+    let (_, current_bounds) = *bounds.iter().find(|(slot, _)| *slot == current)?;
     bounds
         .into_iter()
-        .filter(|(slot, cx, cy)| {
-            *slot != current
-                && match direction {
-                    "left" => *cx < x,
-                    "right" => *cx > x,
-                    "up" => *cy < y,
-                    "down" => *cy > y,
-                    _ => false,
-                }
+        .filter_map(|(slot, candidate)| {
+            if slot == current {
+                return None;
+            }
+            let (gap, overlap) = match direction {
+                "left" if candidate.0 + candidate.2 <= current_bounds.0 => (
+                    current_bounds.0 - (candidate.0 + candidate.2),
+                    interval_overlap(
+                        candidate.1,
+                        candidate.1 + candidate.3,
+                        current_bounds.1,
+                        current_bounds.1 + current_bounds.3,
+                    ),
+                ),
+                "right" if candidate.0 >= current_bounds.0 + current_bounds.2 => (
+                    candidate.0 - (current_bounds.0 + current_bounds.2),
+                    interval_overlap(
+                        candidate.1,
+                        candidate.1 + candidate.3,
+                        current_bounds.1,
+                        current_bounds.1 + current_bounds.3,
+                    ),
+                ),
+                "up" if candidate.1 + candidate.3 <= current_bounds.1 => (
+                    current_bounds.1 - (candidate.1 + candidate.3),
+                    interval_overlap(
+                        candidate.0,
+                        candidate.0 + candidate.2,
+                        current_bounds.0,
+                        current_bounds.0 + current_bounds.2,
+                    ),
+                ),
+                "down" if candidate.1 >= current_bounds.1 + current_bounds.3 => (
+                    candidate.1 - (current_bounds.1 + current_bounds.3),
+                    interval_overlap(
+                        candidate.0,
+                        candidate.0 + candidate.2,
+                        current_bounds.0,
+                        current_bounds.0 + current_bounds.2,
+                    ),
+                ),
+                _ => return None,
+            };
+            (overlap > 0.0).then_some((slot, gap, -overlap))
         })
-        .min_by(|(_, ax, ay), (_, bx, by)| {
-            let (am, as_) = direction_score(*ax - x, *ay - y, direction);
-            let (bm, bs) = direction_score(*bx - x, *by - y, direction);
-            am.total_cmp(&bm).then(as_.total_cmp(&bs))
-        })
+        .min_by(|(_, ag, ao), (_, bg, bo)| ag.total_cmp(bg).then(ao.total_cmp(bo)))
         .map(|(slot, _, _)| slot)
 }
 
-fn direction_score(dx: f32, dy: f32, direction: &str) -> (f32, f32) {
-    match direction {
-        "left" | "right" => (dy.abs(), dx.abs()),
-        _ => (dx.abs(), dy.abs()),
-    }
+fn interval_overlap(a0: f32, a1: f32, b0: f32, b1: f32) -> f32 {
+    (a1.min(b1) - a0.max(b0)).max(0.0)
 }
 
-fn pane_bounds(node: &Node, area: (f32, f32, f32, f32), out: &mut Vec<(SlotId, f32, f32)>) {
+fn pane_bounds(node: &Node, area: PaneBounds, out: &mut Vec<(SlotId, PaneBounds)>) {
     let (x, y, w, h) = area;
     match node {
-        Node::Slot(slot) => out.push((*slot, x + w / 2.0, y + h / 2.0)),
+        Node::Slot(slot) => out.push((*slot, area)),
         Node::Split { axis, children } => {
             let total: f32 = children.iter().map(|(weight, _)| weight.max(0.0)).sum();
             if total <= 0.0 {
