@@ -1,16 +1,31 @@
 #!/bin/sh
 
 umask 077
-pane=${TERM_PANE-}
-case $pane in
-    ''|*[!0-9]*) exit 0 ;;
-esac
-
 agent=${TERM_HOOK_AGENT-claude}
 case $agent in
     claude|codex|agy) ;;
     *) exit 0 ;;
 esac
+
+tmp=
+finish() {
+    [ -z "$tmp" ] || rm -f "$tmp"
+    [ "$agent" != agy ] || printf '{}\n'
+}
+trap finish 0
+trap 'exit 0' HUP INT TERM
+
+pane=${TERM_PANE-}
+case $pane in
+    ''|*[!0-9]*) exit 0 ;;
+esac
+while [ "${pane#0}" != "$pane" ]; do pane=${pane#0}; done
+[ -n "$pane" ] || pane=0
+
+if ! command -v jq >/dev/null 2>&1; then
+    printf '%s\n' 'term-hook: jq is required' >&2
+    exit 0
+fi
 
 if [ -n "${TERM_HOOK_STATE_DIR-}" ]; then
     state_dir=$TERM_HOOK_STATE_DIR
@@ -29,16 +44,24 @@ if [ ! -d "$panes_dir" ] && ! mkdir -p "$panes_dir" 2>/dev/null; then
 fi
 
 tmp=$panes_dir/.$pane.$$.tmp
-trap 'rm -f "$tmp"' 0
-trap 'exit 0' HUP INT TERM
-
 case $0 in
     */*) script_dir=${0%/*} ;;
-    *) script_dir=$(command -v "$0") ; script_dir=${script_dir%/*} ;;
+    *) script_path=$(command -v "$0" 2>/dev/null || printf '%s' "$0") ; script_dir=${script_path%/*} ;;
 esac
-cwd=${PWD-}
+if [ "$#" -gt 0 ]; then
+    payload=$1
+else
+    payload=$(cat)
+fi
+cwd=$(printf '%s' "$payload" | jq -r --arg fallback "${PWD-}" 'if (.cwd | type) == "string" and .cwd != "" then .cwd else $fallback end' 2>/dev/null) || {
+    printf '%s\n' 'term-hook: cannot parse event' >&2
+    exit 0
+}
 branch=
-current=$cwd
+case $cwd in
+    /*) current=$cwd ;;
+    *) current=${PWD-}/$cwd ;;
+esac
 while [ -n "$current" ]; do
     git_dir=
     if [ -f "$current/.git" ]; then
@@ -73,20 +96,16 @@ if [ "$agent" = claude ] && [ -n "${CLAUDE_CONFIG_DIR-}" ]; then
     account=${account##*/}
 fi
 
-parse() {
-    jq -c \
-        --arg pane "$pane" \
-        --arg agent "$agent" \
-        --arg account "$account" \
-        --arg cwd "$cwd" \
-        --arg branch "$branch" \
-        -f "$script_dir/term-hook.jq" 2>/dev/null
-}
-if [ "$#" -gt 0 ]; then
-    record=$(printf '%s' "$1" | parse)
-else
-    record=$(parse)
-fi
+previous=$panes_dir/$pane.json
+[ -f "$previous" ] || previous=/dev/null
+record=$(printf '%s' "$payload" | jq -c \
+    --arg pane "$pane" \
+    --arg agent "$agent" \
+    --arg account "$account" \
+    --arg cwd "$cwd" \
+    --arg branch "$branch" \
+    --slurpfile previous "$previous" \
+    -f "$script_dir/term-hook.jq" 2>/dev/null)
 status=$?
 if [ "$status" -ne 0 ]; then
     printf '%s\n' 'term-hook: cannot parse event' >&2
@@ -97,5 +116,5 @@ if ! printf '%s\n' "$record" > "$tmp" || ! mv -f "$tmp" "$panes_dir/$pane.json" 
     printf '%s\n' 'term-hook: cannot replace state file' >&2
     exit 0
 fi
-trap - 0
+tmp=
 exit 0
