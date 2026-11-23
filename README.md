@@ -6,7 +6,7 @@ Estado: Linux probado; macOS sin probar. Diseño en `plan/ARQUITECTURA.md`, prog
 
 ## Compilar e instalar
 
-Requisitos: Rust estable (`cargo`), una GPU con Vulkan (Linux) o Metal (macOS). Opcionales: `jq` (hooks de agentes), `notify-send` (notificaciones en Linux).
+Requisitos: Rust estable (`cargo`), una GPU con Vulkan (Linux) o Metal (macOS). Opcionales: `jq` (hooks de agentes), `notify-send` (notificaciones en Linux), `ffmpeg`/`ffprobe` (`video.open`).
 
 ```sh
 cargo build --release -p term-app -p termctl
@@ -57,7 +57,7 @@ bus = "~/dev/terminal/.agentbus"                          # bus de agentes a vig
 orq = "<ruta del buzón de tools/orq-msg.sh>"              # opcional
 
 [modules.video]
-enabled = false                                           # true activa cast.open (.cast v2/v3)
+enabled = false                                           # true activa cast.open y video.open
 ```
 
 Temas: `themes/*.toml` con tokens semánticos (`terminal.*`, `ui.*`, `agents.state.*`…); un tema puede heredar de otro con `extends = "base"`.
@@ -149,7 +149,7 @@ Con varias terminales abiertas, `--socket <ruta>` o `TERM_SOCKET` eligen cuál (
 | Ventana y tema | `layout.toggle <zona>`, `layout.overlay <componente>`, `theme.set <nombre>`, `window.opacity <0..1>`, `font.size <n\|+n\|-n\|reset>` (6–72, no se guarda en la config), `app.notify <título> [texto]` |
 | Shell | `shell.new`, `shell.copy`, `shell.paste`, `shell.scroll <n\|top\|bottom>`, `shell.send [--submit] <panel> <texto>` |
 | Agentes | `agents.next-waiting`, `agents.reply <panel\|all> <texto>`, `agents.launch <cuenta> <repo> <rama>`, `agents.resume <cuenta> [<repo>]` |
-| Grabaciones | `cast.open <fichero>` (requiere `[modules.video] enabled = true`; `space` pausa/sigue, `←`/`→` ±5 s, `+`/`-` velocidad 0,25×–4×) |
+| Grabaciones y vídeo | `cast.open <fichero>` y `video.open [--overlay] <fichero>` (requieren `[modules.video] enabled = true`; `space` pausa/sigue, `←`/`→` ±5 s, `+`/`-` velocidad 0,25×–4×; en vídeo también `.`/`,` fotograma adelante en pausa / atrás, sin audio, requiere `ffmpeg`) |
 | Lua | `lua.<nombre> [args...]` (comandos definidos con `term.command` en `init.lua`) |
 
 ## Herramientas del repo
@@ -168,4 +168,5 @@ Con varias terminales abiertas, `--socket <ruta>` o `TERM_SOCKET` eligen cuál (
 
 - Arranque ≈ 250 ms (objetivo 50 ms); `cat` de 100 MB ≈ 5 % más lento que Alacritty (`plan/BACKLOG.md`, P-1 y P-4).
 - Cambiar `[layout]` en caliente pierde las pestañas creadas después (N-2).
+- Vídeo (`video.open`): cada fotograma ocupa una textura nueva en la GPU y se guardan hasta 120; en un panel grande puede usar cientos de MB de memoria de vídeo (V-1).
 - macOS: sin probar; la notificación se muestra pero el clic no vuelve a la terminal.
