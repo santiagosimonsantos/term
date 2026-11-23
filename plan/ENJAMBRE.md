@@ -14,7 +14,6 @@ Se edita y commitea **antes** de lanzar y al terminar un agente. Si unas rutas a
 
 | Agente | Orquestador | Encargo | Rutas | Worktree | Desde |
 |---|---|---|---|---|---|
-| codex (2) | claude principal | test intermitente term-ipc (hilo ipc-flaky) | `crates/term-ipc/` (tests) | `~/dev/terminal-wt/codex-2` | 2026-11-23 |
 | codex | claude principal | G-3 | `modules/mod-agents/` | `~/dev/terminal-wt/codex` | 2026-11-23 |
 | agy (2) | claude principal | G-2 | `modules/mod-inbox/`, segmento `inbox` en `modules/mod-statusbar/`; enganche en `crates/term-app` | `~/dev/terminal-wt/agy-2` | 2026-11-23 |
 
