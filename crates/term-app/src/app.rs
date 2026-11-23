@@ -2,15 +2,16 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
+use serde_json::{Value, json};
 use term_config::{Config, LayoutConfig, Loaded};
 use term_core::{
-    Axis, Command, CommandSpec, Component, Ctx, Effect, Event, Handled, Key, KeyChord, Layout,
-    Mods, Module, MouseEvent, MouseKind, NamedKey, Node, Overlay, OverlayArea, Point, Prim, Rect,
-    Registry, Scene, Size, SlotId, Theme, ThemeValue, Waker, Zone, ZoneSide,
+    Axis, BusEvent, Command, CommandSpec, Component, Ctx, Effect, Event, Handled, Header, Key,
+    KeyChord, Layout, Mods, Module, MouseEvent, MouseKind, NamedKey, Node, Overlay, OverlayArea,
+    Point, Prim, Rect, Registry, Scene, Size, SlotId, Theme, ThemeValue, Waker, Zone, ZoneSide,
 };
 use term_ipc::Request;
 
-const APP_COMMANDS: [(&str, &str); 4] = [
+const APP_COMMANDS: [(&str, &str); 13] = [
     ("layout.toggle", "show or hide a zone: layout.toggle <zone>"),
     (
         "layout.overlay",
@@ -21,11 +22,28 @@ const APP_COMMANDS: [(&str, &str); 4] = [
         "window.opacity",
         "background opacity: window.opacity <0..1>",
     ),
+    ("tab.new", "new tab: tab.new [component]"),
+    ("tab.close", "close active tab: tab.close"),
+    ("tab.next", "select next tab: tab.next"),
+    ("tab.prev", "select previous tab: tab.prev"),
+    ("tab.select", "select tab by 1-based index: tab.select <n>"),
+    ("tab.move", "move active tab: tab.move <left|right>"),
+    (
+        "pane.split",
+        "split focused pane: pane.split <right|down> [component]",
+    ),
+    ("pane.close", "close focused pane: pane.close"),
+    (
+        "pane.focus",
+        "focus pane: pane.focus <next|prev|left|right|up|down|slot>",
+    ),
 ];
 const SIDE_ZONE: f32 = 240.0;
 const EDGE_ZONE: f32 = 24.0;
 const MAX_CHAINED_COMMANDS: usize = 64;
 const MAX_REQUESTS_PER_WAKE: usize = 32;
+const HEADER_SIZE: f32 = 28.0;
+const COMPONENT_SYNC: &str = "app.sync";
 
 struct Instance {
     module: usize,
@@ -42,6 +60,7 @@ pub struct App {
     next_slot: u64,
     pub layout: Layout,
     focus: Option<SlotId>,
+    tab_focus: Vec<Option<SlotId>>,
     focus_before_overlay: Option<SlotId>,
     grab: Option<SlotId>,
     config_dir: PathBuf,
@@ -54,6 +73,9 @@ pub struct App {
     cell: Option<Size>,
     dirty_all: bool,
     damaged: HashSet<SlotId>,
+    titles: HashMap<SlotId, String>,
+    layout_changed: bool,
+    exit_requested: bool,
     swallow_text: bool,
     outbox: Vec<Effect>,
     pub drawn: u64,
@@ -85,6 +107,7 @@ impl App {
             next_slot: 0,
             layout: Layout::new(empty()),
             focus: None,
+            tab_focus: Vec::new(),
             focus_before_overlay: None,
             grab: None,
             config_dir,
@@ -97,6 +120,9 @@ impl App {
             cell: None,
             dirty_all: true,
             damaged: HashSet::new(),
+            titles: HashMap::new(),
+            layout_changed: false,
+            exit_requested: false,
             swallow_text: false,
             outbox: Vec::new(),
             drawn: 0,
@@ -108,8 +134,16 @@ impl App {
     /// Creates the components of the configured layout; call once the environment for child processes is set.
     pub fn start(&mut self) {
         self.layout = self.build_layout(&self.loaded.config.layout.clone(), &mut Vec::new());
-        self.focus = first_slot(&self.layout.center);
+        let focus = self.tab_focus.first().copied().flatten();
+        self.focus = None;
+        self.set_focus(focus);
         self.dirty_all = true;
+        self.layout_changed = true;
+        self.drain(VecDeque::new());
+    }
+
+    pub fn should_exit(&self) -> bool {
+        self.exit_requested
     }
 
     /// Font cell size handed to new components as `cell_width`/`cell_height` in their config.
@@ -139,6 +173,7 @@ impl App {
         if self.loaded.config.layout != old {
             self.relayout();
         }
+        self.drain(VecDeque::new());
     }
 
     /// Rebuilds the base layout from config, keeping instances whose component kind is unchanged.
@@ -154,6 +189,7 @@ impl App {
         self.layout.overlay = overlay;
         for s in pool {
             self.instances.remove(&s);
+            self.titles.remove(&s);
             if self.grab == Some(s) {
                 self.grab = None;
             }
@@ -165,7 +201,7 @@ impl App {
                 self.set_focus(first_slot(&self.layout.center));
             }
         }
-        self.dirty_all = true;
+        self.mark_layout_changed();
     }
 
     fn apply_config(&mut self) {
@@ -174,7 +210,13 @@ impl App {
         }
         let c = &self.loaded.config;
         self.opacity = c.window.opacity.clamp(0.0, 1.0);
-        self.keys = c.keys.iter().chain(&self.registry.keys).cloned().collect();
+        self.keys = c
+            .keys
+            .iter()
+            .cloned()
+            .chain(default_keys())
+            .chain(self.registry.keys.iter().cloned())
+            .collect();
         self.set_theme(self.loaded.theme_values.clone());
     }
 
@@ -193,7 +235,21 @@ impl App {
             .strip_prefix("tabs(")
             .and_then(|k| k.strip_suffix(')'))
             .unwrap_or(kind);
-        let center = self.reuse(kind, pool).map_or_else(empty, Node::Slot);
+        let pane = self.reuse(kind, pool).map_or_else(empty, Node::Slot);
+        self.tab_focus = vec![first_slot(&pane)];
+        let header = self
+            .registry
+            .component_owner("tabs")
+            .and_then(|_| self.reuse("tabs", pool))
+            .map(|slot| Header {
+                slot,
+                size: HEADER_SIZE,
+            });
+        let center = Node::Stack {
+            active: 0,
+            children: vec![pane],
+            header,
+        };
         let mut layout = Layout::new(center);
         let zones = [
             (ZoneSide::Left, &cfg.left, SIDE_ZONE),
@@ -295,6 +351,12 @@ impl App {
     }
 
     fn builtin(&mut self, cmd: &Command) -> Result<(), String> {
+        if cmd.name.starts_with("tab.") {
+            return self.tab_command(cmd);
+        }
+        if cmd.name.starts_with("pane.") {
+            return self.pane_command(cmd);
+        }
         let arg = cmd
             .args
             .first()
@@ -305,6 +367,7 @@ impl App {
                 self.layout
                     .toggle(arg)
                     .ok_or_else(|| format!("no zone {arg:?}"))?;
+                self.layout_changed = true;
             }
             "layout.overlay" => {
                 let slot = self
@@ -318,6 +381,7 @@ impl App {
                 });
                 self.focus_before_overlay = self.focus;
                 self.set_focus(Some(slot));
+                self.layout_changed = true;
             }
             "theme.set" => {
                 let (values, errors) = term_config::load_theme(&self.config_dir, arg);
@@ -338,6 +402,294 @@ impl App {
         }
         self.dirty_all = true;
         Ok(())
+    }
+
+    fn tab_command(&mut self, cmd: &Command) -> Result<(), String> {
+        match cmd.name.as_str() {
+            "tab.new" => {
+                if cmd.args.len() > 1 {
+                    return Err("usage: tab.new [component]".into());
+                }
+                let kind = cmd.args.first().cloned().unwrap_or_else(|| {
+                    let center = self.loaded.config.layout.center.trim();
+                    center
+                        .strip_prefix("tabs(")
+                        .and_then(|s| s.strip_suffix(')'))
+                        .unwrap_or(center)
+                        .to_owned()
+                });
+                let slot = self
+                    .create(&kind)
+                    .ok_or_else(|| format!("cannot create tab component {kind:?}"))?;
+                let Node::Stack {
+                    active, children, ..
+                } = &mut self.layout.center
+                else {
+                    return Err("central layout is not a tab stack".into());
+                };
+                children.push(Node::Slot(slot));
+                self.tab_focus.push(Some(slot));
+                *active = children.len() - 1;
+                self.exit_requested = false;
+                self.set_focus(Some(slot));
+                self.mark_layout_changed();
+                Ok(())
+            }
+            "tab.close" => {
+                require_arg_count(cmd, 0, 0)?;
+                let active = self.active_tab().ok_or("no active tab")?;
+                self.close_tab(active);
+                Ok(())
+            }
+            "tab.next" | "tab.prev" => {
+                require_arg_count(cmd, 0, 0)?;
+                let len = self.tab_count();
+                if len > 1 {
+                    let active = self.active_tab().unwrap_or(0);
+                    let next = if cmd.name == "tab.next" {
+                        (active + 1) % len
+                    } else {
+                        (active + len - 1) % len
+                    };
+                    self.select_tab(next)?;
+                }
+                Ok(())
+            }
+            "tab.select" => {
+                require_arg_count(cmd, 1, 1)?;
+                let n = parse_index(&cmd.args[0])?;
+                self.select_tab(n.checked_sub(1).ok_or("tab index starts at 1")?)
+            }
+            "tab.move" => {
+                require_arg_count(cmd, 1, 1)?;
+                let active = self.active_tab().ok_or("no active tab")?;
+                let target = match cmd.args[0].as_str() {
+                    "left" => active.checked_sub(1),
+                    "right" => (active + 1 < self.tab_count()).then_some(active + 1),
+                    _ => return Err("usage: tab.move <left|right>".into()),
+                };
+                if let Some(target) = target {
+                    if let Node::Stack {
+                        active: selected,
+                        children,
+                        ..
+                    } = &mut self.layout.center
+                    {
+                        children.swap(active, target);
+                        *selected = target;
+                    }
+                    self.tab_focus.swap(active, target);
+                    self.set_focus(self.tab_focus[target]);
+                    self.mark_layout_changed();
+                }
+                Ok(())
+            }
+            _ => Err(format!("unknown command {}", cmd.name)),
+        }
+    }
+
+    fn pane_command(&mut self, cmd: &Command) -> Result<(), String> {
+        match cmd.name.as_str() {
+            "pane.split" => {
+                require_arg_count(cmd, 1, 2)?;
+                let axis = match cmd.args[0].as_str() {
+                    "right" => Axis::Horizontal,
+                    "down" => Axis::Vertical,
+                    _ => return Err("usage: pane.split <right|down> [component]".into()),
+                };
+                let focused = self.focus.ok_or("no focused pane")?;
+                let kind = cmd
+                    .args
+                    .get(1)
+                    .cloned()
+                    .or_else(|| {
+                        self.instances
+                            .get(&focused)
+                            .map(|instance| instance.kind.clone())
+                    })
+                    .ok_or("focused pane has no component")?;
+                let slot = self
+                    .create(&kind)
+                    .ok_or_else(|| format!("cannot create pane component {kind:?}"))?;
+                let active = self.active_tab().ok_or("no active tab")?;
+                let Some(tab) = self.tab_node_mut(active) else {
+                    self.instances.remove(&slot);
+                    return Err("no active tab".into());
+                };
+                if !replace_slot(tab, focused, axis, slot) {
+                    self.instances.remove(&slot);
+                    return Err("focused pane is not in the active tab".into());
+                }
+                self.tab_focus[active] = Some(slot);
+                self.set_focus(Some(slot));
+                self.mark_layout_changed();
+                Ok(())
+            }
+            "pane.close" => {
+                require_arg_count(cmd, 0, 0)?;
+                let focused = self.focus.ok_or("no focused pane")?;
+                self.close_pane(focused);
+                Ok(())
+            }
+            "pane.focus" => {
+                require_arg_count(cmd, 1, 1)?;
+                let active = self.active_tab().ok_or("no active tab")?;
+                let Some(node) = self.tab_node(active) else {
+                    return Err("no active tab".into());
+                };
+                let panes = pane_slots(node);
+                let Some(focused) = self.focus else {
+                    return Err("no focused pane".into());
+                };
+                let target = match cmd.args[0].as_str() {
+                    "next" => adjacent_slot(&panes, focused, 1),
+                    "prev" => adjacent_slot(&panes, focused, -1),
+                    "left" | "right" | "up" | "down" => {
+                        directional_slot(node, focused, cmd.args[0].as_str())
+                    }
+                    value => {
+                        let id = SlotId(parse_index(value)? as u64);
+                        panes.contains(&id).then_some(id)
+                    }
+                }
+                .ok_or_else(|| format!("no pane in direction {:?}", cmd.args[0]))?;
+                self.set_focus(Some(target));
+                Ok(())
+            }
+            _ => Err(format!("unknown command {}", cmd.name)),
+        }
+    }
+
+    fn tab_count(&self) -> usize {
+        match &self.layout.center {
+            Node::Stack { children, .. } => children.len(),
+            _ => 0,
+        }
+    }
+
+    fn active_tab(&self) -> Option<usize> {
+        match &self.layout.center {
+            Node::Stack {
+                active, children, ..
+            } if *active < children.len() => Some(*active),
+            _ => None,
+        }
+    }
+
+    fn tab_node(&self, index: usize) -> Option<&Node> {
+        match &self.layout.center {
+            Node::Stack { children, .. } => children.get(index),
+            _ => None,
+        }
+    }
+
+    fn tab_node_mut(&mut self, index: usize) -> Option<&mut Node> {
+        match &mut self.layout.center {
+            Node::Stack { children, .. } => children.get_mut(index),
+            _ => None,
+        }
+    }
+
+    fn select_tab(&mut self, index: usize) -> Result<(), String> {
+        if index >= self.tab_count() {
+            return Err(format!("no tab {}", index + 1));
+        }
+        if self.active_tab() == Some(index) {
+            return Ok(());
+        }
+        if let Node::Stack { active, .. } = &mut self.layout.center {
+            *active = index;
+        }
+        self.set_focus(self.tab_focus.get(index).copied().flatten());
+        self.mark_layout_changed();
+        Ok(())
+    }
+
+    fn close_tab(&mut self, index: usize) {
+        let node = if let Node::Stack {
+            active, children, ..
+        } = &mut self.layout.center
+        {
+            if index >= children.len() {
+                return;
+            }
+            let node = children.remove(index);
+            if children.is_empty() {
+                *active = 0;
+            } else if *active > index {
+                *active -= 1;
+            } else if *active == index {
+                *active = index.min(children.len() - 1);
+            }
+            node
+        } else {
+            return;
+        };
+        self.tab_focus.remove(index);
+        self.remove_instances(&node);
+        if self.tab_count() == 0 {
+            self.exit_requested = true;
+            self.set_focus(None);
+            self.waker.wake();
+        } else {
+            let active = self.active_tab().unwrap_or(0);
+            self.set_focus(self.tab_focus.get(active).copied().flatten());
+        }
+        self.mark_layout_changed();
+    }
+
+    fn close_pane(&mut self, slot: SlotId) {
+        let Some(active) = self.active_tab() else {
+            return;
+        };
+        let removed = self
+            .tab_node_mut(active)
+            .is_some_and(|node| remove_slot(node, slot));
+        if !removed {
+            return;
+        }
+        self.instances.remove(&slot);
+        self.titles.remove(&slot);
+        if self
+            .tab_node(active)
+            .is_some_and(|node| pane_slots(node).is_empty())
+        {
+            self.close_tab(active);
+            return;
+        }
+        let replacement = self
+            .tab_focus
+            .get(active)
+            .copied()
+            .flatten()
+            .filter(|focus| {
+                *focus != slot
+                    && self
+                        .tab_node(active)
+                        .is_some_and(|node| contains_slot(node, *focus))
+            })
+            .or_else(|| self.tab_node(active).and_then(first_slot));
+        self.tab_focus[active] = replacement;
+        if self.focus == Some(slot) {
+            self.set_focus(replacement);
+        }
+        self.mark_layout_changed();
+    }
+
+    fn remove_instances(&mut self, node: &Node) {
+        for slot in pane_slots(node) {
+            self.instances.remove(&slot);
+            self.titles.remove(&slot);
+            self.damaged.remove(&slot);
+            if self.grab == Some(slot) {
+                self.grab = None;
+            }
+        }
+    }
+
+    fn mark_layout_changed(&mut self) {
+        self.layout_changed = true;
+        self.dirty_all = true;
     }
 
     fn close_overlay(&mut self) -> bool {
@@ -364,7 +716,15 @@ impl App {
 
     fn drain(&mut self, mut queue: VecDeque<Effect>) {
         let mut budget = MAX_CHAINED_COMMANDS;
-        while let Some(e) = queue.pop_front() {
+        loop {
+            let Some(e) = queue.pop_front() else {
+                if self.layout_changed {
+                    self.layout_changed = false;
+                    queue.push_back(Effect::Publish(self.layout_event()));
+                    continue;
+                }
+                break;
+            };
             match e {
                 Effect::Run(cmd) => {
                     if budget == 0 {
@@ -377,6 +737,7 @@ impl App {
                     }
                 }
                 Effect::Publish(ev) => {
+                    self.handle_app_event(&ev);
                     let n = self.modules.len();
                     let subs: BTreeSet<usize> = self
                         .registry
@@ -406,6 +767,147 @@ impl App {
         }
     }
 
+    fn handle_app_event(&mut self, ev: &BusEvent) {
+        match ev.name.as_str() {
+            "pane.title" => {
+                let Some(slot) = ev.payload.get("slot").and_then(Value::as_u64).map(SlotId) else {
+                    return;
+                };
+                let Some(title) = ev.payload.get("title").and_then(Value::as_str) else {
+                    return;
+                };
+                if self.instances.contains_key(&slot)
+                    && self.titles.get(&slot).map(String::as_str) != Some(title)
+                {
+                    self.titles.insert(slot, title.to_owned());
+                    self.mark_layout_changed();
+                }
+            }
+            "pane.exited" => {
+                if let Some(slot) = ev.payload.get("slot").and_then(Value::as_u64).map(SlotId) {
+                    self.close_pane_anywhere(slot);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn close_pane_anywhere(&mut self, slot: SlotId) {
+        let index = match &self.layout.center {
+            Node::Stack { children, .. } => {
+                children.iter().position(|node| contains_slot(node, slot))
+            }
+            _ => None,
+        };
+        if let Some(index) = index {
+            let was_focused = self.focus == Some(slot);
+            let active = self.active_tab();
+            if active == Some(index) {
+                self.close_pane(slot);
+                return;
+            }
+            let removed = self
+                .tab_node_mut(index)
+                .is_some_and(|node| remove_slot(node, slot));
+            if !removed {
+                return;
+            }
+            self.instances.remove(&slot);
+            self.titles.remove(&slot);
+            if self
+                .tab_node(index)
+                .is_some_and(|node| pane_slots(node).is_empty())
+            {
+                self.close_tab(index);
+            } else {
+                let retained = self
+                    .tab_focus
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .filter(|focus| {
+                        *focus != slot
+                            && self
+                                .tab_node(index)
+                                .is_some_and(|node| contains_slot(node, *focus))
+                    });
+                let replacement = retained.or_else(|| self.tab_node(index).and_then(first_slot));
+                self.tab_focus[index] = replacement;
+                if was_focused {
+                    self.set_focus(self.tab_focus[index]);
+                }
+                self.mark_layout_changed();
+            }
+        }
+    }
+
+    fn layout_event(&self) -> BusEvent {
+        let (active, children) = match &self.layout.center {
+            Node::Stack {
+                active, children, ..
+            } => (*active, children.as_slice()),
+            node => (0, std::slice::from_ref(node)),
+        };
+        let tabs = children
+            .iter()
+            .enumerate()
+            .map(|(index, node)| {
+                let panes: Vec<_> = pane_slots(node)
+                    .into_iter()
+                    .map(|slot| {
+                        let kind = self
+                            .instances
+                            .get(&slot)
+                            .map(|instance| instance.kind.as_str())
+                            .unwrap_or("");
+                        json!({
+                            "slot": slot.0,
+                            "kind": kind,
+                            "title": self.titles.get(&slot).map(String::as_str).unwrap_or(""),
+                            "focused": self.focus == Some(slot),
+                        })
+                    })
+                    .collect();
+                let title = self
+                    .tab_focus
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .and_then(|slot| self.titles.get(&slot))
+                    .map(String::as_str)
+                    .unwrap_or("");
+                json!({"active": index == active, "title": title, "panes": panes})
+            })
+            .collect::<Vec<_>>();
+        let zones: Vec<_> = self
+            .layout
+            .zones
+            .iter()
+            .map(|zone| json!({"name": zone.name, "visible": zone.visible}))
+            .collect();
+        BusEvent {
+            name: "layout.changed".into(),
+            payload: json!({"tabs": tabs, "zones": zones}),
+        }
+    }
+
+    fn sync_components(&mut self) {
+        let modules: HashSet<_> = self.registry.subscribers(COMPONENT_SYNC).collect();
+        let slots: Vec<_> = self
+            .instances
+            .iter()
+            .filter(|(_, instance)| modules.contains(&instance.module))
+            .map(|(slot, _)| *slot)
+            .collect();
+        let event = Event::Bus(BusEvent {
+            name: COMPONENT_SYNC.into(),
+            payload: Value::Null,
+        });
+        for slot in slots {
+            self.send(slot, &event);
+        }
+    }
+
     fn call(&mut self, slot: SlotId, ev: &Event) -> (Handled, Vec<Effect>) {
         let focused = self.focus == Some(slot);
         let Some(inst) = self.instances.get_mut(&slot) else {
@@ -425,12 +927,20 @@ impl App {
         if self.focus == slot {
             return;
         }
+        if let Some(active) = self.active_tab()
+            && self
+                .tab_node(active)
+                .is_some_and(|node| slot.is_some_and(|s| contains_slot(node, s)))
+        {
+            self.tab_focus[active] = slot;
+        }
         if let Some(old) = std::mem::replace(&mut self.focus, slot) {
             self.send(old, &Event::Focus(false));
         }
         if let Some(new) = slot {
             self.send(new, &Event::Focus(true));
         }
+        self.mark_layout_changed();
     }
 
     /// Only the `Text` right after a bound key is dropped; any other event disarms that.
@@ -517,6 +1027,7 @@ impl App {
 
     /// Redraws only damaged or moved components; the rest reuse their last scene.
     pub fn frame(&mut self, size: Size) -> Scene {
+        self.sync_components();
         if size != self.size {
             self.size = size;
             self.dirty_all = true;
@@ -580,9 +1091,221 @@ fn slots(node: &Node, out: &mut Vec<SlotId>) {
 }
 
 fn first_slot(node: &Node) -> Option<SlotId> {
-    let mut v = Vec::new();
-    slots(node, &mut v);
-    v.first().copied()
+    match node {
+        Node::Slot(slot) => Some(*slot),
+        Node::Split { children, .. } => children.iter().find_map(|(_, child)| first_slot(child)),
+        Node::Stack {
+            active, children, ..
+        } => children.get(*active).and_then(first_slot),
+    }
+}
+
+fn default_keys() -> impl Iterator<Item = (KeyChord, Command)> {
+    let bindings: &[(&str, &str)] = if cfg!(target_os = "macos") {
+        &[
+            ("cmd+t", "tab.new"),
+            ("cmd+w", "pane.close"),
+            ("cmd+shift+]", "tab.next"),
+            ("cmd+shift+[", "tab.prev"),
+            ("cmd+d", "pane.split right"),
+            ("cmd+shift+d", "pane.split down"),
+            ("cmd+alt+left", "pane.focus left"),
+            ("cmd+alt+right", "pane.focus right"),
+            ("cmd+alt+up", "pane.focus up"),
+            ("cmd+alt+down", "pane.focus down"),
+            ("cmd+b", "layout.toggle sidebar"),
+        ]
+    } else {
+        &[
+            ("ctrl+shift+t", "tab.new"),
+            ("ctrl+shift+w", "pane.close"),
+            ("ctrl+tab", "tab.next"),
+            ("ctrl+shift+tab", "tab.prev"),
+            ("ctrl+shift+d", "pane.split right"),
+            ("ctrl+shift+e", "pane.split down"),
+            ("ctrl+alt+left", "pane.focus left"),
+            ("ctrl+alt+right", "pane.focus right"),
+            ("ctrl+alt+up", "pane.focus up"),
+            ("ctrl+alt+down", "pane.focus down"),
+            ("ctrl+shift+b", "layout.toggle sidebar"),
+        ]
+    };
+    bindings
+        .iter()
+        .filter_map(|(key, command)| Some((KeyChord::parse(key)?, Command::parse(command)?)))
+}
+
+fn require_arg_count(cmd: &Command, min: usize, max: usize) -> Result<(), String> {
+    if (min..=max).contains(&cmd.args.len()) {
+        Ok(())
+    } else {
+        Err(format!("invalid arguments for {}", cmd.name))
+    }
+}
+
+fn parse_index(value: &str) -> Result<usize, String> {
+    value
+        .parse::<usize>()
+        .ok()
+        .filter(|index| *index > 0)
+        .ok_or_else(|| format!("invalid positive index {value:?}"))
+}
+
+fn pane_slots(node: &Node) -> Vec<SlotId> {
+    let mut out = Vec::new();
+    match node {
+        Node::Slot(slot) => out.push(*slot),
+        Node::Split { children, .. } => {
+            for (_, child) in children {
+                out.extend(pane_slots(child));
+            }
+        }
+        Node::Stack { children, .. } => {
+            for child in children {
+                out.extend(pane_slots(child));
+            }
+        }
+    }
+    out
+}
+
+fn contains_slot(node: &Node, slot: SlotId) -> bool {
+    pane_slots(node).contains(&slot)
+}
+
+fn replace_slot(node: &mut Node, target: SlotId, axis: Axis, slot: SlotId) -> bool {
+    if matches!(node, Node::Slot(current) if *current == target) {
+        *node = Node::Split {
+            axis,
+            children: vec![(1.0, Node::Slot(target)), (1.0, Node::Slot(slot))],
+        };
+        return true;
+    }
+    match node {
+        Node::Split { children, .. } => children
+            .iter_mut()
+            .any(|(_, child)| replace_slot(child, target, axis, slot)),
+        Node::Stack { children, .. } => children
+            .iter_mut()
+            .any(|child| replace_slot(child, target, axis, slot)),
+        Node::Slot(_) => false,
+    }
+}
+
+fn remove_slot(node: &mut Node, target: SlotId) -> bool {
+    if matches!(node, Node::Slot(current) if *current == target) {
+        *node = empty();
+        return true;
+    }
+    let removed = match node {
+        Node::Split { children, .. } => {
+            let removed = children
+                .iter_mut()
+                .any(|(_, child)| remove_slot(child, target));
+            if removed {
+                children.retain(|(_, child)| !is_empty(child));
+            }
+            removed
+        }
+        Node::Stack { children, .. } => {
+            let removed = children.iter_mut().any(|child| remove_slot(child, target));
+            if removed {
+                children.retain(|child| !is_empty(child));
+            }
+            removed
+        }
+        Node::Slot(_) => false,
+    };
+    if removed {
+        match node {
+            Node::Split { children, .. } if children.len() == 1 => {
+                let (_, child) = children.remove(0);
+                *node = child;
+            }
+            Node::Split { children, .. } if children.is_empty() => *node = empty(),
+            Node::Stack { children, .. } if children.len() == 1 => *node = children.remove(0),
+            Node::Stack { children, .. } if children.is_empty() => *node = empty(),
+            _ => {}
+        }
+    }
+    removed
+}
+
+fn is_empty(node: &Node) -> bool {
+    match node {
+        Node::Split { children, .. } => children.is_empty(),
+        Node::Stack { children, .. } => children.is_empty(),
+        Node::Slot(_) => false,
+    }
+}
+
+fn adjacent_slot(slots: &[SlotId], current: SlotId, delta: isize) -> Option<SlotId> {
+    if slots.len() < 2 {
+        return None;
+    }
+    let index = slots.iter().position(|slot| *slot == current)? as isize;
+    Some(slots[(index + delta).rem_euclid(slots.len() as isize) as usize])
+}
+
+fn directional_slot(node: &Node, current: SlotId, direction: &str) -> Option<SlotId> {
+    let mut bounds = Vec::new();
+    pane_bounds(node, (0.0, 0.0, 1.0, 1.0), &mut bounds);
+    let (_, x, y) = *bounds.iter().find(|(slot, _, _)| *slot == current)?;
+    bounds
+        .into_iter()
+        .filter(|(slot, cx, cy)| {
+            *slot != current
+                && match direction {
+                    "left" => *cx < x,
+                    "right" => *cx > x,
+                    "up" => *cy < y,
+                    "down" => *cy > y,
+                    _ => false,
+                }
+        })
+        .min_by(|(_, ax, ay), (_, bx, by)| {
+            let (am, as_) = direction_score(*ax - x, *ay - y, direction);
+            let (bm, bs) = direction_score(*bx - x, *by - y, direction);
+            am.total_cmp(&bm).then(as_.total_cmp(&bs))
+        })
+        .map(|(slot, _, _)| slot)
+}
+
+fn direction_score(dx: f32, dy: f32, direction: &str) -> (f32, f32) {
+    match direction {
+        "left" | "right" => (dy.abs(), dx.abs()),
+        _ => (dx.abs(), dy.abs()),
+    }
+}
+
+fn pane_bounds(node: &Node, area: (f32, f32, f32, f32), out: &mut Vec<(SlotId, f32, f32)>) {
+    let (x, y, w, h) = area;
+    match node {
+        Node::Slot(slot) => out.push((*slot, x + w / 2.0, y + h / 2.0)),
+        Node::Split { axis, children } => {
+            let total: f32 = children.iter().map(|(weight, _)| weight.max(0.0)).sum();
+            if total <= 0.0 {
+                return;
+            }
+            let mut offset = 0.0;
+            for (weight, child) in children {
+                let portion = weight.max(0.0) / total;
+                let child_area = match axis {
+                    Axis::Horizontal => (x + w * offset, y, w * portion, h),
+                    Axis::Vertical => (x, y + h * offset, w, h * portion),
+                };
+                pane_bounds(child, child_area, out);
+                offset += portion;
+            }
+        }
+        Node::Stack {
+            active, children, ..
+        } => {
+            if let Some(child) = children.get(*active) {
+                pane_bounds(child, area, out);
+            }
+        }
+    }
 }
 
 pub fn log(msg: &str) {

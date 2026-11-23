@@ -49,6 +49,10 @@ impl Gui {
                 self.platform_effect(e);
             }
         }
+        if self.app.should_exit() {
+            ctx.exit();
+            return;
+        }
         if self.app.needs_frame() {
             self.requested = true;
             ctx.request_redraw();

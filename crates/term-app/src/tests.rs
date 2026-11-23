@@ -10,13 +10,18 @@ use super::*;
 #[derive(Default)]
 struct Probe {
     log: Vec<String>,
+    layout_events: Vec<BusEvent>,
     damaged: bool,
     draws: usize,
 }
 
 type Shared = Rc<RefCell<Probe>>;
 
-struct ProbeModule(Shared);
+struct ProbeModule {
+    shared: Shared,
+    subscribe_layout: bool,
+    tabs_component: bool,
+}
 struct ProbeComp(Shared, &'static str);
 
 impl Module for ProbeModule {
@@ -28,10 +33,16 @@ impl Module for ProbeModule {
         reg.component("probe");
         reg.component("panel");
         reg.component("sidebar");
+        if self.tabs_component {
+            reg.component("tabs");
+        }
         reg.command("probe.ping", "test");
         reg.command("probe.chain", "test");
         reg.key("ctrl+p", "probe.ping");
         reg.subscribe("probe.*");
+        if self.subscribe_layout {
+            reg.subscribe("layout.changed");
+        }
     }
 
     fn create(
@@ -41,7 +52,7 @@ impl Module for ProbeModule {
         _: &mut Ctx,
     ) -> Option<Box<dyn Component>> {
         if let Some(w) = config.get("cell_width") {
-            self.0
+            self.shared
                 .borrow_mut()
                 .log
                 .push(format!("create {kind} {w}x{}", config["cell_height"]));
@@ -49,13 +60,17 @@ impl Module for ProbeModule {
         let kind = match kind {
             "probe" => "probe",
             "panel" => "panel",
+            "tabs" => "tabs",
             _ => "sidebar",
         };
-        Some(Box::new(ProbeComp(self.0.clone(), kind)))
+        Some(Box::new(ProbeComp(self.shared.clone(), kind)))
     }
 
     fn command(&mut self, cmd: &Command, cx: &mut Ctx) -> Result<(), String> {
-        self.0.borrow_mut().log.push(format!("cmd {}", cmd.name));
+        self.shared
+            .borrow_mut()
+            .log
+            .push(format!("cmd {}", cmd.name));
         match cmd.name.as_str() {
             "probe.chain" => cx.publish("probe.done", serde_json::Value::Null),
             _ => cx.effect(Effect::CopyToClipboard("x".into())),
@@ -64,7 +79,11 @@ impl Module for ProbeModule {
     }
 
     fn on_bus(&mut self, ev: &BusEvent, _: &mut Ctx) {
-        self.0.borrow_mut().log.push(format!("bus {}", ev.name));
+        let mut shared = self.shared.borrow_mut();
+        shared.log.push(format!("bus {}", ev.name));
+        if ev.name == "layout.changed" {
+            shared.layout_events.push(ev.clone());
+        }
     }
 }
 
@@ -108,12 +127,37 @@ fn app_with(layout: LayoutConfig, keys: &[(&str, &str)]) -> (App, Shared) {
     let (values, _) = term_config::load_theme(std::path::Path::new("/nonexistent"), "nocturno");
     loaded.theme_values = values;
     let mut app = App::new(
-        vec![Box::new(ProbeModule(shared.clone()))],
+        vec![Box::new(ProbeModule {
+            shared: shared.clone(),
+            subscribe_layout: false,
+            tabs_component: false,
+        })],
         loaded,
         PathBuf::from("/nonexistent"),
         Waker::new(|| {}),
     );
     app.start();
+    shared.borrow_mut().log.clear();
+    (app, shared)
+}
+
+fn app_with_layout_listener(layout: LayoutConfig) -> (App, Shared) {
+    let shared = Shared::default();
+    let mut loaded = Loaded::default();
+    loaded.config.layout = layout;
+    loaded.config.window.padding = 0.0;
+    let mut app = App::new(
+        vec![Box::new(ProbeModule {
+            shared: shared.clone(),
+            subscribe_layout: true,
+            tabs_component: true,
+        })],
+        loaded,
+        PathBuf::from("/nonexistent"),
+        Waker::new(|| {}),
+    );
+    app.start();
+    shared.borrow_mut().log.clear();
     (app, shared)
 }
 
@@ -187,6 +231,129 @@ fn builtin_commands_validate_arguments() {
             .is_ok()
     );
     assert!(!app.layout.zones[0].visible);
+}
+
+#[test]
+fn tab_commands_create_select_move_and_close_tabs() {
+    let (mut app, _) = app_with(with_sidebar(), &[]);
+    app.run(Command::parse("tab.new").unwrap()).unwrap();
+    assert_eq!(app.tab_count(), 2);
+    assert_eq!(app.active_tab(), Some(1));
+    let second = app.focus.unwrap();
+
+    app.run(Command::parse("tab.select 1").unwrap()).unwrap();
+    assert_eq!(app.active_tab(), Some(0));
+    let first = app.focus.unwrap();
+    app.run(Command::parse("tab.move right").unwrap()).unwrap();
+    assert_eq!(app.active_tab(), Some(1));
+    assert_eq!(app.focus, Some(first));
+    app.run(Command::parse("tab.next").unwrap()).unwrap();
+    assert_eq!(app.focus, Some(second));
+    app.run(Command::parse("tab.prev").unwrap()).unwrap();
+    assert_eq!(app.focus, Some(first));
+
+    app.run(Command::parse("tab.close").unwrap()).unwrap();
+    assert_eq!(app.tab_count(), 1);
+    assert_eq!(app.focus, Some(second));
+    app.run(Command::parse("tab.close").unwrap()).unwrap();
+    assert_eq!(app.tab_count(), 0);
+    assert!(app.should_exit());
+}
+
+#[test]
+fn pane_split_focus_and_close_update_the_active_tab() {
+    let (mut app, _) = app_with(with_sidebar(), &[]);
+    let first = app.focus.unwrap();
+    app.run(Command::parse("pane.split right").unwrap())
+        .unwrap();
+    let second = app.focus.unwrap();
+    assert_ne!(first, second);
+    app.run(Command::parse("pane.focus left").unwrap()).unwrap();
+    assert_eq!(app.focus, Some(first));
+    app.run(Command::parse("pane.focus right").unwrap())
+        .unwrap();
+    assert_eq!(app.focus, Some(second));
+    app.run(Command::parse("pane.split down").unwrap()).unwrap();
+    let third = app.focus.unwrap();
+    app.run(Command::parse("pane.focus up").unwrap()).unwrap();
+    assert_eq!(app.focus, Some(second));
+    app.run(Command::parse("pane.focus down").unwrap()).unwrap();
+    assert_eq!(app.focus, Some(third));
+    assert_eq!(pane_slots(app.tab_node(0).unwrap()).len(), 3);
+
+    app.run(Command::parse("pane.close").unwrap()).unwrap();
+    assert_eq!(pane_slots(app.tab_node(0).unwrap()).len(), 2);
+    assert_eq!(app.tab_count(), 1);
+    app.run(Command::parse("pane.close").unwrap()).unwrap();
+    assert_eq!(app.tab_count(), 1);
+    app.run(Command::parse("pane.close").unwrap()).unwrap();
+    assert_eq!(app.tab_count(), 0);
+    assert!(app.should_exit());
+}
+
+#[test]
+fn default_tab_shortcut_works_and_layout_events_describe_changes() {
+    let (mut app, shared) = app_with_layout_listener(with_sidebar());
+    let Node::Stack {
+        header: Some(header),
+        ..
+    } = &app.layout.center
+    else {
+        panic!("tabs component was not attached as the Stack header");
+    };
+    assert_eq!(app.instances.get(&header.slot).unwrap().kind, "tabs");
+    let initial = shared.borrow().layout_events[0].clone();
+    assert_eq!(initial.name, "layout.changed");
+    assert_eq!(initial.payload["tabs"].as_array().unwrap().len(), 1);
+    assert_eq!(initial.payload["tabs"][0]["active"], true);
+    assert_eq!(initial.payload["tabs"][0]["panes"][0]["kind"], "probe");
+    assert_eq!(initial.payload["tabs"][0]["panes"][0]["focused"], true);
+    assert_eq!(initial.payload["zones"][0]["name"], "sidebar");
+
+    let count = shared.borrow().layout_events.len();
+    app.run(Command::parse("tab.select 1").unwrap()).unwrap();
+    assert_eq!(shared.borrow().layout_events.len(), count);
+
+    let shortcut = if cfg!(target_os = "macos") {
+        "cmd+t"
+    } else {
+        "ctrl+shift+t"
+    };
+    app.input(key(shortcut));
+    assert_eq!(app.tab_count(), 2);
+    let changed = shared.borrow().layout_events.last().unwrap().clone();
+    assert_eq!(changed.payload["tabs"].as_array().unwrap().len(), 2);
+    assert_eq!(changed.payload["tabs"][1]["active"], true);
+
+    let slot = app.focus.unwrap().0;
+    let title_event = Effect::Publish(BusEvent {
+        name: "pane.title".into(),
+        payload: serde_json::json!({ "slot": slot, "title": "editor" }),
+    });
+    app.apply(vec![title_event.clone()]);
+    let event_count = shared.borrow().layout_events.len();
+    assert_eq!(
+        shared.borrow().layout_events.last().unwrap().payload["tabs"][1]["title"],
+        "editor"
+    );
+    app.apply(vec![title_event]);
+    assert_eq!(shared.borrow().layout_events.len(), event_count);
+
+    app.run(Command::parse("layout.toggle sidebar").unwrap())
+        .unwrap();
+    assert_eq!(
+        shared.borrow().layout_events.last().unwrap().payload["zones"][0]["visible"],
+        false
+    );
+
+    app.apply(vec![Effect::Publish(BusEvent {
+        name: "pane.exited".into(),
+        payload: serde_json::json!({ "slot": slot }),
+    })]);
+    assert_eq!(app.tab_count(), 1);
+    assert_eq!(app.focus, Some(SlotId(1)));
+    assert!(!app.instances.contains_key(&SlotId(slot)));
+    assert!(!app.should_exit());
 }
 
 fn background(scene: &Scene) -> Color {
@@ -356,7 +523,7 @@ fn reload_applies_layout_and_keeps_unchanged_instances() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("config.toml"),
-        "[layout]\ncenter = \"panel\"\nleft = { component = \"sidebar\", width = 50, visible = false }\n",
+        "[layout]\ncenter = \"panel\"\nleft = { component = \"sidebar\", width = 50, visible = false }\n\n[keys]\n\"ctrl+shift+n\" = \"tab.new\"\n",
     )
     .unwrap();
     app.config_dir = dir.clone();
@@ -373,6 +540,8 @@ fn reload_applies_layout_and_keeps_unchanged_instances() {
     assert_eq!(app.instances.len(), 2);
     app.input(key("a"));
     assert_eq!(log(&s).last().unwrap(), "panel key focused=true");
+    app.input(key("ctrl+shift+n"));
+    assert_eq!(app.tab_count(), 2);
 }
 
 #[test]
@@ -406,7 +575,11 @@ fn serve_answers_a_bounded_batch_and_wakes_for_the_rest() {
 fn components_get_the_font_cell_size_in_their_config() {
     let shared = Shared::default();
     let mut app = App::new(
-        vec![Box::new(ProbeModule(shared.clone()))],
+        vec![Box::new(ProbeModule {
+            shared: shared.clone(),
+            subscribe_layout: false,
+            tabs_component: false,
+        })],
         Loaded::default(),
         PathBuf::from("/nonexistent"),
         Waker::new(|| {}),
