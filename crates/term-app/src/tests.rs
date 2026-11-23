@@ -314,11 +314,10 @@ fn default_tab_shortcut_works_and_layout_events_describe_changes() {
     app.run(Command::parse("tab.select 1").unwrap()).unwrap();
     assert_eq!(shared.borrow().layout_events.len(), count);
 
-    let shortcut = if cfg!(target_os = "macos") {
-        "cmd+t"
-    } else {
-        "ctrl+shift+t"
-    };
+    let shortcut = term_platform::default_keys()
+        .iter()
+        .find_map(|(key, command)| (*command == "tab.new").then_some(*key))
+        .unwrap();
     app.input(key(shortcut));
     assert_eq!(app.tab_count(), 2);
     let changed = shared.borrow().layout_events.last().unwrap().clone();

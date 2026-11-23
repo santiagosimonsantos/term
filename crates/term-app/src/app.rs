@@ -214,7 +214,13 @@ impl App {
             .keys
             .iter()
             .cloned()
-            .chain(default_keys())
+            .chain(
+                term_platform::default_keys()
+                    .iter()
+                    .filter_map(|(key, command)| {
+                        Some((KeyChord::parse(key)?, Command::parse(command)?))
+                    }),
+            )
             .chain(self.registry.keys.iter().cloned())
             .collect();
         self.set_theme(self.loaded.theme_values.clone());
@@ -230,11 +236,7 @@ impl App {
     }
 
     fn build_layout(&mut self, cfg: &LayoutConfig, pool: &mut Vec<SlotId>) -> Layout {
-        let kind = cfg.center.trim();
-        let kind = kind
-            .strip_prefix("tabs(")
-            .and_then(|k| k.strip_suffix(')'))
-            .unwrap_or(kind);
+        let kind = center_component(&cfg.center);
         let pane = self.reuse(kind, pool).map_or_else(empty, Node::Slot);
         self.tab_focus = vec![first_slot(&pane)];
         let header = self
@@ -411,12 +413,7 @@ impl App {
                     return Err("usage: tab.new [component]".into());
                 }
                 let kind = cmd.args.first().cloned().unwrap_or_else(|| {
-                    let center = self.loaded.config.layout.center.trim();
-                    center
-                        .strip_prefix("tabs(")
-                        .and_then(|s| s.strip_suffix(')'))
-                        .unwrap_or(center)
-                        .to_owned()
+                    center_component(&self.loaded.config.layout.center).to_owned()
                 });
                 let slot = self
                     .create(&kind)
@@ -1100,39 +1097,12 @@ fn first_slot(node: &Node) -> Option<SlotId> {
     }
 }
 
-fn default_keys() -> impl Iterator<Item = (KeyChord, Command)> {
-    let bindings: &[(&str, &str)] = if cfg!(target_os = "macos") {
-        &[
-            ("cmd+t", "tab.new"),
-            ("cmd+w", "pane.close"),
-            ("cmd+shift+]", "tab.next"),
-            ("cmd+shift+[", "tab.prev"),
-            ("cmd+d", "pane.split right"),
-            ("cmd+shift+d", "pane.split down"),
-            ("cmd+alt+left", "pane.focus left"),
-            ("cmd+alt+right", "pane.focus right"),
-            ("cmd+alt+up", "pane.focus up"),
-            ("cmd+alt+down", "pane.focus down"),
-            ("cmd+b", "layout.toggle sidebar"),
-        ]
-    } else {
-        &[
-            ("ctrl+shift+t", "tab.new"),
-            ("ctrl+shift+w", "pane.close"),
-            ("ctrl+tab", "tab.next"),
-            ("ctrl+shift+tab", "tab.prev"),
-            ("ctrl+shift+d", "pane.split right"),
-            ("ctrl+shift+e", "pane.split down"),
-            ("ctrl+alt+left", "pane.focus left"),
-            ("ctrl+alt+right", "pane.focus right"),
-            ("ctrl+alt+up", "pane.focus up"),
-            ("ctrl+alt+down", "pane.focus down"),
-            ("ctrl+shift+b", "layout.toggle sidebar"),
-        ]
-    };
-    bindings
-        .iter()
-        .filter_map(|(key, command)| Some((KeyChord::parse(key)?, Command::parse(command)?)))
+fn center_component(center: &str) -> &str {
+    let center = center.trim();
+    center
+        .strip_prefix("tabs(")
+        .and_then(|kind| kind.strip_suffix(')'))
+        .unwrap_or(center)
 }
 
 fn require_arg_count(cmd: &Command, min: usize, max: usize) -> Result<(), String> {
