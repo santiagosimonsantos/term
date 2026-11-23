@@ -105,7 +105,7 @@ impl PlatformApp for Gui {
             &gpu.device,
             &gpu.queue,
             gpu.format(),
-            fonts(&self.app.config().font),
+            fonts(&self.app.font()),
         ));
         self.clipboard = Clipboard::new().map_err(|e| log(&e)).ok();
         self.on_wake(ctx);
@@ -135,9 +135,6 @@ impl PlatformApp for Gui {
             if new.decorations != old.decorations {
                 log("window.decorations requires restart");
             }
-            if let Some(r) = self.renderer.as_mut() {
-                r.set_fonts(fonts(&self.app.config().font));
-            }
         }
         self.app.serve(&self.requests);
         for slot in self.notifier.take_clicks() {
@@ -155,6 +152,7 @@ impl PlatformApp for Gui {
         let Some(r) = self.renderer.as_mut() else {
             return false;
         };
+        r.set_fonts(fonts(&self.app.font()));
         let size = Size::new(size_px.0 as f32 / scale, size_px.1 as f32 / scale);
         let scene = self.app.frame(size);
         let out = r.render(&scene, view, size_px, scale);
@@ -214,7 +212,7 @@ fn main() -> ExitCode {
         Ok(_) => {}
         Err(e) => log(&format!("control socket: {e}")),
     }
-    app.set_cell(term_render::cell_size(&fonts(&app.config().font)));
+    app.set_cell(term_render::cell_size(&fonts(&app.font())));
     app.start();
 
     let config_dirty = Arc::new(AtomicBool::new(false));

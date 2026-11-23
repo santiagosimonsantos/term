@@ -4,7 +4,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
-use term_config::{Config, LayoutConfig, Loaded};
+use term_config::{Config, FontConfig, LayoutConfig, Loaded};
 use term_core::{
     Axis, BusEvent, Command, CommandSpec, Component, Ctx, Effect, Event, Handled, Header, Key,
     KeyChord, Layout, Mods, Module, MouseEvent, MouseKind, NamedKey, Node, Overlay, OverlayArea,
@@ -12,11 +12,12 @@ use term_core::{
 };
 use term_ipc::Request;
 
-const APP_COMMANDS: [(&str, &str); 14] = [
+const APP_COMMANDS: [(&str, &str); 15] = [
     (
         "app.notify",
         "show a native notification: app.notify <title> [text...]",
     ),
+    ("font.size", "change font size: font.size <n|+n|-n|reset>"),
     ("layout.toggle", "show or hide a zone: layout.toggle <zone>"),
     (
         "layout.overlay",
@@ -49,6 +50,8 @@ const MAX_CHAINED_COMMANDS: usize = 64;
 const MAX_REQUESTS_PER_WAKE: usize = 32;
 const HEADER_SIZE: f32 = 28.0;
 const COMPONENT_SYNC: &str = "app.sync";
+const MIN_FONT_SIZE: f32 = 6.0;
+const MAX_FONT_SIZE: f32 = 72.0;
 type PaneBounds = (f32, f32, f32, f32);
 
 struct Instance {
@@ -79,6 +82,7 @@ pub struct App {
     module_wakes: Arc<Mutex<HashSet<usize>>>,
     size: Size,
     cell: Option<Size>,
+    font_size: f32,
     dirty_all: bool,
     damaged: HashSet<SlotId>,
     titles: HashMap<SlotId, String>,
@@ -108,6 +112,7 @@ impl App {
         for c in &registry.conflicts {
             log(c);
         }
+        let font_size = loaded.config.font.size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
         let mut app = App {
             modules,
             registry,
@@ -128,6 +133,7 @@ impl App {
             module_wakes: Arc::new(Mutex::new(HashSet::new())),
             size: Size::new(0.0, 0.0),
             cell: None,
+            font_size,
             dirty_all: true,
             damaged: HashSet::new(),
             titles: HashMap::new(),
@@ -177,6 +183,13 @@ impl App {
         &self.loaded.config
     }
 
+    pub fn font(&self) -> FontConfig {
+        FontConfig {
+            size: self.font_size,
+            ..self.loaded.config.font.clone()
+        }
+    }
+
     pub fn command_specs(&self) -> Vec<CommandSpec> {
         let mut specs: Vec<_> = self
             .registry
@@ -190,13 +203,27 @@ impl App {
 
     pub fn reload_config(&mut self) {
         let old = self.loaded.config.layout.clone();
+        let old_font = self.loaded.config.font.clone();
         self.loaded = self.loaded.reload(&self.config_dir);
         self.apply_config();
         if self.loaded.config.layout != old {
             self.relayout();
         }
         self.refresh_tab_header();
-        let queue = self.start_modules();
+        let mut queue = self.start_modules();
+        if self.loaded.config.font != old_font {
+            if (self.loaded.config.font.size - old_font.size).abs() > f32::EPSILON {
+                self.font_size = self
+                    .loaded
+                    .config
+                    .font
+                    .size
+                    .clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+            }
+            if let Some(ev) = self.update_font_cell() {
+                queue.push_back(Effect::Publish(ev));
+            }
+        }
         self.drain(queue);
     }
 
@@ -375,7 +402,7 @@ impl App {
             .command_owner(&cmd.name)
             .ok_or_else(|| format!("unknown command {}", cmd.name))?;
         if owner == self.modules.len() {
-            return self.builtin(cmd);
+            return self.builtin(cmd, queue);
         }
         let mut cx = Ctx::new(None, false, self.waker.clone());
         let r = self.modules[owner].command(cmd, &mut cx);
@@ -383,7 +410,7 @@ impl App {
         r
     }
 
-    fn builtin(&mut self, cmd: &Command) -> Result<(), String> {
+    fn builtin(&mut self, cmd: &Command, queue: &mut VecDeque<Effect>) -> Result<(), String> {
         if cmd.name.starts_with("tab.") {
             return self.tab_command(cmd);
         }
@@ -403,6 +430,12 @@ impl App {
                     slot: self.focus,
                 });
                 return Ok(());
+            }
+            "font.size" => {
+                if cmd.args.len() != 1 {
+                    return Err("usage: font.size <n|+n|-n|reset>".into());
+                }
+                return self.apply_font_size(arg, queue);
             }
             "layout.toggle" => {
                 self.layout
@@ -443,6 +476,61 @@ impl App {
         }
         self.dirty_all = true;
         Ok(())
+    }
+
+    fn apply_font_size(&mut self, arg: &str, queue: &mut VecDeque<Effect>) -> Result<(), String> {
+        let target = if arg == "reset" {
+            self.loaded
+                .config
+                .font
+                .size
+                .clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
+        } else {
+            let value: f32 = arg
+                .parse()
+                .ok()
+                .filter(|v: &f32| v.is_finite())
+                .ok_or_else(|| format!("bad font size {arg:?}"))?;
+            let next = if arg.starts_with(['+', '-']) {
+                self.font_size + value
+            } else {
+                value
+            };
+            if !(MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&next) {
+                return Err(format!("font size out of range (6..=72): {next}"));
+            }
+            next
+        };
+        if (target - self.font_size).abs() <= f32::EPSILON {
+            return Ok(());
+        }
+        self.font_size = target;
+        if let Some(ev) = self.update_font_cell() {
+            queue.push_back(Effect::Publish(ev));
+        }
+        self.dirty_all = true;
+        Ok(())
+    }
+
+    fn update_font_cell(&mut self) -> Option<BusEvent> {
+        let font = self.font();
+        let cell = term_render::cell_size(&term_render::Fonts::new(
+            font.family,
+            font.size,
+            font.line_height,
+        ));
+        if self.cell == Some(cell) {
+            return None;
+        }
+        self.cell = Some(cell);
+        self.dirty_all = true;
+        Some(BusEvent {
+            name: "font.changed".into(),
+            payload: json!({
+                "cell_width": cell.w,
+                "cell_height": cell.h,
+            }),
+        })
     }
 
     fn tab_command(&mut self, cmd: &Command) -> Result<(), String> {

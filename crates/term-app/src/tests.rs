@@ -970,3 +970,143 @@ fn focusing_a_pane_by_slot_switches_to_its_tab() {
     assert_eq!(app.focus, Some(target));
     assert!(app.run(Command::parse("pane.focus 999").unwrap()).is_err());
 }
+
+struct FontProbe(Rc<RefCell<Vec<BusEvent>>>);
+
+impl Module for FontProbe {
+    fn name(&self) -> &'static str {
+        "font-probe"
+    }
+
+    fn register(&mut self, reg: &mut ModuleRegistry<'_>) {
+        reg.subscribe("font.changed");
+    }
+
+    fn create(
+        &mut self,
+        _: &str,
+        _: &serde_json::Value,
+        _: &mut Ctx,
+    ) -> Option<Box<dyn Component>> {
+        None
+    }
+
+    fn command(&mut self, _: &Command, _: &mut Ctx) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn on_bus(&mut self, ev: &BusEvent, _: &mut Ctx) {
+        self.0.borrow_mut().push(ev.clone());
+    }
+}
+
+#[test]
+fn font_size_updates_cell_publishes_on_change_and_rejects_invalid() {
+    let dir = std::env::temp_dir().join(format!("term-app-font-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("config.toml"), "[font]\nsize = 14\n").unwrap();
+
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut app = App::new(
+        vec![
+            Box::new(ProbeModule {
+                shared: Shared::default(),
+                subscribe_layout: false,
+                tabs_component: false,
+            }),
+            Box::new(FontProbe(events.clone())),
+        ],
+        term_config::load(&dir),
+        dir.clone(),
+        Waker::new(|| {}),
+    );
+    app.start();
+    assert!(events.borrow().is_empty());
+
+    app.run(Command::parse("font.size 20").unwrap()).unwrap();
+    assert_eq!(app.font().size, 20.0);
+    assert_eq!(events.borrow().len(), 1);
+    let cell_20 = events.borrow()[0].payload.clone();
+    assert!(cell_20["cell_width"].as_f64().unwrap() > 0.0);
+    assert!(cell_20["cell_height"].as_f64().unwrap() > 0.0);
+    assert_eq!(
+        app.cell
+            .map(|c| serde_json::json!({"cell_width": c.w, "cell_height": c.h})),
+        Some(cell_20.clone())
+    );
+
+    app.run(Command::parse("font.size 20").unwrap()).unwrap();
+    assert_eq!(events.borrow().len(), 1);
+
+    app.run(Command::parse("font.size +2").unwrap()).unwrap();
+    assert_eq!(app.font().size, 22.0);
+    assert_eq!(events.borrow().len(), 2);
+    assert!(
+        events.borrow()[1].payload["cell_width"].as_f64().unwrap()
+            > cell_20["cell_width"].as_f64().unwrap()
+    );
+
+    app.run(Command::parse("font.size -2").unwrap()).unwrap();
+    assert_eq!(app.font().size, 20.0);
+    assert_eq!(events.borrow().len(), 3);
+    assert_eq!(events.borrow()[2].payload, cell_20);
+
+    app.run(Command::parse("font.size reset").unwrap()).unwrap();
+    assert_eq!(app.font().size, 14.0);
+    assert_eq!(events.borrow().len(), 4);
+
+    app.run(Command::parse("font.size reset").unwrap()).unwrap();
+    assert_eq!(events.borrow().len(), 4);
+
+    for bad in [
+        "font.size 5",
+        "font.size 73",
+        "font.size +100",
+        "font.size -100",
+        "font.size abc",
+        "font.size NaN",
+        "font.size inf",
+    ] {
+        assert!(app.run(Command::parse(bad).unwrap()).is_err(), "{bad}");
+    }
+    assert!(app.run(Command::new("font.size", vec![])).is_err());
+    assert_eq!(app.font().size, 14.0);
+    assert_eq!(events.borrow().len(), 4);
+
+    app.reload_config();
+    assert_eq!(events.borrow().len(), 4);
+
+    fs::write(dir.join("config.toml"), "[font]\nsize = 18\n").unwrap();
+    app.reload_config();
+    assert_eq!(app.font().size, 18.0);
+    assert_eq!(events.borrow().len(), 5);
+    assert!(
+        events.borrow()[4].payload["cell_height"].as_f64().unwrap()
+            > events.borrow()[3].payload["cell_height"].as_f64().unwrap()
+    );
+
+    for (key, _) in term_platform::default_keys() {
+        assert!(KeyChord::parse(key).is_some(), "bad default key {key}");
+    }
+    let plus = if cfg!(target_os = "macos") {
+        KeyEvent {
+            key: Key::Char('='),
+            mods: Mods::SUPER,
+            pressed: true,
+            repeat: false,
+        }
+    } else {
+        KeyEvent {
+            key: Key::Char('='),
+            mods: Mods::CTRL,
+            pressed: true,
+            repeat: false,
+        }
+    };
+    app.input(Event::Key(plus));
+    assert_eq!(app.font().size, 19.0);
+    assert_eq!(events.borrow().len(), 6);
+
+    let _ = fs::remove_dir_all(dir);
+}
