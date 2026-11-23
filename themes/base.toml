@@ -33,6 +33,8 @@ state = { working = "#4477cc", waiting = "#cc9933", error = "#cc4444", done = "#
 [chart]
 input  = "#5a5f6b"
 output = "#4c9aff"
+up     = "#44aa44"
+down   = "#cc4444"
 
 [provider]
 anthropic = "#c87158"
