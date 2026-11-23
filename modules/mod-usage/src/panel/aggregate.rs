@@ -244,9 +244,10 @@ pub fn aggregate(
             agent_secs: 0,
         });
 
+        let row_input = sum_opt(row.input, row.cached_input);
         let in_curr = row.day >= start_day && row.day <= end_day;
         if in_curr && let Some(acc) = agent_map.get_mut(&row.agent) {
-            add_opt(&mut acc.input, row.input);
+            add_opt(&mut acc.input, row_input);
             add_opt(&mut acc.output, row.output);
             acc.agent_secs = acc.agent_secs.saturating_add(u64::from(row.agent_secs));
         }
@@ -258,7 +259,7 @@ pub fn aggregate(
         }
 
         if in_curr {
-            add_opt(&mut input, row.input);
+            add_opt(&mut input, row_input);
             add_opt(&mut cached_input, row.cached_input);
             add_opt(&mut output, row.output);
             tasks = tasks.saturating_add(u64::from(row.tasks));
@@ -267,14 +268,14 @@ pub fn aggregate(
 
             let idx = (row.day - start_day) as usize;
             if idx < total_days {
-                day_in[idx] = day_in[idx].saturating_add(row.input.unwrap_or(0));
+                day_in[idx] = day_in[idx].saturating_add(row_input.unwrap_or(0));
                 day_out[idx] = day_out[idx].saturating_add(row.output.unwrap_or(0));
                 day_tasks[idx] = day_tasks[idx].saturating_add(u64::from(row.tasks));
                 day_secs[idx] = day_secs[idx].saturating_add(u64::from(row.agent_secs));
                 if row.turns > 0
                     || row.tasks > 0
                     || row.agent_secs > 0
-                    || row.input.unwrap_or(0) > 0
+                    || row_input.unwrap_or(0) > 0
                     || row.output.unwrap_or(0) > 0
                 {
                     day_active[idx] = true;
@@ -290,24 +291,26 @@ pub fn aggregate(
             };
             heat_raw[wd * 24 + hr] = heat_raw[wd * 24 + hr].saturating_add(activity);
 
-            let entry = model_map
-                .entry(row.model.clone())
-                .or_insert_with(|| ModelAcc {
-                    provider: Provider::from_model(&row.model),
-                    input: None,
-                    output: None,
-                    tasks: 0,
-                    agent_secs: 0,
-                });
-            add_opt(&mut entry.input, row.input);
-            add_opt(&mut entry.output, row.output);
-            entry.tasks = entry.tasks.saturating_add(u64::from(row.tasks));
-            entry.agent_secs = entry.agent_secs.saturating_add(u64::from(row.agent_secs));
+            if !row.model.is_empty() {
+                let entry = model_map
+                    .entry(row.model.clone())
+                    .or_insert_with(|| ModelAcc {
+                        provider: Provider::from_model(&row.model),
+                        input: None,
+                        output: None,
+                        tasks: 0,
+                        agent_secs: 0,
+                    });
+                add_opt(&mut entry.input, row_input);
+                add_opt(&mut entry.output, row.output);
+                entry.tasks = entry.tasks.saturating_add(u64::from(row.tasks));
+                entry.agent_secs = entry.agent_secs.saturating_add(u64::from(row.agent_secs));
+            }
         } else if let Some((ps, pe)) = prev_range
             && row.day >= ps
             && row.day <= pe
         {
-            add_opt(&mut prev_input, row.input);
+            add_opt(&mut prev_input, row_input);
             add_opt(&mut prev_output, row.output);
             prev_tasks = prev_tasks.saturating_add(u64::from(row.tasks));
             prev_secs = prev_secs.saturating_add(u64::from(row.agent_secs));
@@ -492,6 +495,14 @@ fn add_opt(acc: &mut Option<u64>, val: Option<u64>) {
     }
 }
 
+fn sum_opt(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.saturating_add(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
+}
+
 fn calc_delta(has_prev_window: bool, curr: Option<u64>, prev: Option<u64>) -> Option<Delta> {
     if !has_prev_window {
         return None;
@@ -617,7 +628,7 @@ mod tests {
             account: None,
             model: model.into(),
             input,
-            cached_input: input.map(|v| v / 2),
+            cached_input: input,
             output,
             turns: 10,
             tasks: 2,
@@ -632,17 +643,18 @@ mod tests {
             rows: Arc::from(vec![
                 row(90, Agent::Claude, "claude-opus-4-6", Some(100), Some(20)),
                 row(99, Agent::Claude, "claude-opus-4-6", Some(150), Some(30)),
-                row(99, Agent::Agy, "gemini-2.5-pro", None, None),
+                row(99, Agent::Agy, "", None, None),
             ]),
         };
 
         let all_7 = aggregate(&stats, Period::Days7, None);
-        assert_eq!(all_7.input, Some(150));
+        assert_eq!(all_7.input, Some(300));
         assert_eq!(all_7.output, Some(30));
         assert_eq!(all_7.input_delta, Some(Delta::Pct(50)));
         assert_eq!(all_7.output_delta, Some(Delta::Pct(50)));
         assert_eq!(all_7.cache_pct, Some(50));
         assert_eq!(all_7.tasks, 4);
+        assert_eq!(all_7.models.len(), 1);
         assert_eq!(all_7.agents.len(), 2);
 
         let agy_only = aggregate(&stats, Period::Days7, Some(Agent::Agy));
@@ -711,7 +723,7 @@ mod tests {
         assert_eq!(agg.models.len(), 7);
         assert!(agg.models[6].is_more);
         assert_eq!(agg.models[6].name, "3 more");
-        assert_eq!(agg.models[6].input, Some(6_000));
+        assert_eq!(agg.models[6].input, Some(12_000));
     }
 
     #[test]

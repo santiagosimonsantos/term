@@ -13,10 +13,14 @@ use term_widgets::TextMetrics;
 
 use crate::stats::{Agent, UsageStats};
 use aggregate::{Period, aggregate};
-use render::{HitRect, HitTarget, draw_panel};
+use render::{DrawCtx, HitRect, HitTarget, draw_panel};
 
 pub trait UsageSource: Send {
     fn snapshot(&self) -> UsageStats;
+
+    fn is_loading(&self) -> bool {
+        false
+    }
 }
 
 pub struct StaticSource(pub UsageStats);
@@ -30,6 +34,7 @@ impl UsageSource for StaticSource {
 pub struct UsagePanel {
     source: Box<dyn UsageSource>,
     stats: UsageStats,
+    loading: bool,
     period: Period,
     agent_filter: Option<Agent>,
     metrics: TextMetrics,
@@ -40,9 +45,11 @@ pub struct UsagePanel {
 impl UsagePanel {
     pub fn new(source: Box<dyn UsageSource>, metrics: TextMetrics) -> Self {
         let stats = source.snapshot();
+        let loading = source.is_loading();
         Self {
             source,
             stats,
+            loading,
             period: Period::Days30,
             agent_filter: None,
             metrics,
@@ -89,9 +96,13 @@ impl UsagePanel {
 
     fn refresh_snapshot(&mut self) {
         let next = self.source.snapshot();
-        let same = Arc::ptr_eq(&next.rows, &self.stats.rows) && next.today == self.stats.today;
-        if !same && next != self.stats {
+        let next_loading = self.source.is_loading();
+        let same = Arc::ptr_eq(&next.rows, &self.stats.rows)
+            && next.today == self.stats.today
+            && next_loading == self.loading;
+        if !same && (next != self.stats || next_loading != self.loading) {
             self.stats = next;
+            self.loading = next_loading;
             self.damaged = true;
         }
     }
@@ -172,12 +183,15 @@ impl Component for UsagePanel {
         let agg = aggregate(&self.stats, self.period, self.agent_filter);
         self.hits = draw_panel(
             scene,
-            area,
-            theme,
-            self.metrics,
-            &agg,
-            self.period,
-            self.agent_filter,
+            &DrawCtx {
+                root: area,
+                theme,
+                metrics: self.metrics,
+                agg: &agg,
+                period: self.period,
+                agent_filter: self.agent_filter,
+                loading: self.loading,
+            },
         );
         self.damaged = false;
     }

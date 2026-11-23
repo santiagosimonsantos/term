@@ -25,37 +25,25 @@ pub struct HitRect {
     pub target: HitTarget,
 }
 
-struct DrawCtx<'a> {
-    root: Rect,
-    theme: &'a Theme,
-    metrics: TextMetrics,
-    agg: &'a UsageAggregate,
-    period: Period,
-    agent_filter: Option<Agent>,
+pub struct DrawCtx<'a> {
+    pub root: Rect,
+    pub theme: &'a Theme,
+    pub metrics: TextMetrics,
+    pub agg: &'a UsageAggregate,
+    pub period: Period,
+    pub agent_filter: Option<Agent>,
+    pub loading: bool,
 }
 
-pub fn draw_panel(
-    scene: &mut Scene,
-    area: Rect,
-    theme: &Theme,
-    metrics: TextMetrics,
-    agg: &UsageAggregate,
-    period: Period,
-    agent_filter: Option<Agent>,
-) -> Vec<HitRect> {
+pub fn draw_panel(scene: &mut Scene, cx: &DrawCtx<'_>) -> Vec<HitRect> {
     let mut hits = Vec::new();
+    let area = cx.root;
+    let theme = cx.theme;
+    let metrics = cx.metrics;
+    let agg = cx.agg;
     if area.w <= 0.0 || area.h <= 0.0 {
         return hits;
     }
-
-    let cx = DrawCtx {
-        root: area,
-        theme,
-        metrics,
-        agg,
-        period,
-        agent_filter,
-    };
 
     scene.clipped(area, |scene| {
         scene.rect(area, theme.color("ui.bg"));
@@ -73,7 +61,7 @@ pub fn draw_panel(
 
         let header_h = (metrics.cell_height * 2.4).clamp(32.0, 48.0).min(inner.h);
         let header_rect = Rect::new(inner.x, inner.y, inner.w, header_h);
-        draw_header(scene, &cx, header_rect, &mut hits);
+        draw_header(scene, cx, header_rect, &mut hits);
 
         let body_y = header_rect.y + header_rect.h + gap;
         let body_h = (inner.y + inner.h - body_y).max(0.0);
@@ -81,14 +69,29 @@ pub fn draw_panel(
             return;
         }
 
+        if cx.loading {
+            draw_empty_body(
+                scene,
+                cx,
+                Rect::new(inner.x, body_y, inner.w, body_h),
+                "cargando…",
+            );
+            return;
+        }
+
         if agg.is_empty {
-            draw_empty_body(scene, &cx, Rect::new(inner.x, body_y, inner.w, body_h));
+            draw_empty_body(
+                scene,
+                cx,
+                Rect::new(inner.x, body_y, inner.w, body_h),
+                "sin datos",
+            );
             return;
         }
 
         let kpi_h = ((body_h - gap * 2.0) * 0.23).clamp(76.0, 148.0).min(body_h);
         let row1 = Rect::new(inner.x, body_y, inner.w, kpi_h);
-        draw_kpi_row(scene, &cx, row1, gap);
+        draw_kpi_row(scene, cx, row1, gap);
 
         let rem_y = row1.y + row1.h + gap;
         let rem_h = (inner.y + inner.h - rem_y).max(0.0);
@@ -100,10 +103,10 @@ pub fn draw_panel(
         let row2 = Rect::new(inner.x, rem_y, inner.w, charts_h);
         let left_w = ((row2.w - gap) * 0.54).max(0.0);
         let right_w = (row2.w - gap - left_w).max(0.0);
-        draw_tokens_by_day(scene, &cx, Rect::new(row2.x, row2.y, left_w, row2.h));
+        draw_tokens_by_day(scene, cx, Rect::new(row2.x, row2.y, left_w, row2.h));
         draw_when_they_work(
             scene,
-            &cx,
+            cx,
             Rect::new(row2.x + left_w + gap, row2.y, right_w, row2.h),
         );
 
@@ -113,10 +116,10 @@ pub fn draw_panel(
             return;
         }
         let half_w = ((inner.w - gap) * 0.5).max(0.0);
-        draw_models_card(scene, &cx, Rect::new(inner.x, row3_y, half_w, row3_h));
+        draw_models_card(scene, cx, Rect::new(inner.x, row3_y, half_w, row3_h));
         draw_agents_card(
             scene,
-            &cx,
+            cx,
             Rect::new(
                 inner.x + half_w + gap,
                 row3_y,
@@ -130,12 +133,11 @@ pub fn draw_panel(
     hits
 }
 
-fn draw_empty_body(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect) {
+fn draw_empty_body(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect, msg: &str) {
     let inner = draw_card(scene, rect, cx.theme, cx.metrics, &Card { title: None });
     if inner.w <= 0.0 || inner.h < cx.metrics.cell_height {
         return;
     }
-    let msg = "sin datos";
     let w = cx.metrics.text_width(msg).min(inner.w);
     let x = inner.x + ((inner.w - w) * 0.5).max(0.0);
     let y = inner.y + ((inner.h - cx.metrics.cell_height) * 0.5).max(0.0);
@@ -180,7 +182,9 @@ fn draw_header(scene: &mut Scene, cx: &DrawCtx<'_>, rect: Rect, hits: &mut Vec<H
         style(title_size, Weight::Bold, cx.theme.color("ui.fg")),
     );
 
-    let subtitle = if cx.agg.is_empty {
+    let subtitle = if cx.loading {
+        "cargando…".into()
+    } else if cx.agg.is_empty {
         "sin datos".into()
     } else {
         let mut s = format_date_range(cx.agg.start_day, cx.agg.end_day);

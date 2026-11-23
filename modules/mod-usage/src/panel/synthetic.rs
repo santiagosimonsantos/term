@@ -55,8 +55,9 @@ pub fn synthetic_stats() -> UsageStats {
                 continue;
             }
             let hour = (9 + ((offset * 3 + i as i32 * 5) % 12)) as u8;
-            let input = (base_in * scale) / 100;
-            let cached = (input * 88) / 100;
+            let total_input = (base_in * scale) / 100;
+            let cached = (total_input * 88) / 100;
+            let uncached = total_input.saturating_sub(cached);
             let output = (base_out * scale) / 100;
             rows.push(Row {
                 day,
@@ -65,7 +66,7 @@ pub fn synthetic_stats() -> UsageStats {
                 agent: Agent::Claude,
                 account: Some("main".into()),
                 model: model.into(),
-                input: Some(input),
+                input: Some(uncached),
                 cached_input: Some(cached),
                 output: Some(output),
                 turns: ((u64::from(base_turns) * scale) / 100).max(1) as u32,
@@ -81,8 +82,9 @@ pub fn synthetic_stats() -> UsageStats {
                 continue;
             }
             let hour = (11 + ((offset * 5 + i as i32 * 4) % 10)) as u8;
-            let input = (base_in * scale) / 100;
-            let cached = (input * 79) / 100;
+            let total_input = (base_in * scale) / 100;
+            let cached = (total_input * 79) / 100;
+            let uncached = total_input.saturating_sub(cached);
             let output = (base_out * scale) / 100;
             rows.push(Row {
                 day,
@@ -91,7 +93,7 @@ pub fn synthetic_stats() -> UsageStats {
                 agent: Agent::Codex,
                 account: None,
                 model: model.into(),
-                input: Some(input),
+                input: Some(uncached),
                 cached_input: Some(cached),
                 output: Some(output),
                 turns: ((u64::from(base_turns) * scale) / 100).max(1) as u32,
