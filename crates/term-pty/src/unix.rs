@@ -4,7 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -25,42 +25,64 @@ pub fn private_file(
     prefix: &str,
     bytes: &[u8],
 ) -> io::Result<PathBuf> {
-    let custom_dir = dir.is_some();
-    let dir = dir.map(PathBuf::from);
-    #[cfg(target_os = "linux")]
-    let dir = match dir {
-        Some(dir) => dir,
-        None => std::env::var_os("XDG_RUNTIME_DIR")
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("term/paste"),
+    let validate_dir = |path: &std::path::Path, set_mode: bool| -> io::Result<()> {
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_dir() || metadata.uid() != unsafe { libc::geteuid() } {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "private file directory is not owned by the current user",
+            ));
+        }
+        if set_mode {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        } else if metadata.permissions().mode() & 0o777 != 0o700 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "private file directory is not mode 0700",
+            ));
+        }
+        Ok(())
     };
-    #[cfg(not(target_os = "linux"))]
-    let dir = dir.unwrap_or_else(std::env::temp_dir);
-    if custom_dir {
-        fs::create_dir_all(&dir)?;
-    }
-    #[cfg(target_os = "linux")]
-    fs::create_dir_all(&dir)?;
-    let metadata = fs::symlink_metadata(&dir)?;
-    if !metadata.is_dir() || metadata.uid() != unsafe { libc::geteuid() } {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "private file directory is not owned by the current user",
-        ));
-    }
-    #[cfg(target_os = "linux")]
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    #[cfg(not(target_os = "linux"))]
-    if custom_dir {
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-    } else if metadata.permissions().mode() & 0o077 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "private file directory is accessible by others",
-        ));
-    }
+    let dir = if let Some(dir) = dir {
+        fs::create_dir_all(dir)?;
+        validate_dir(dir, true)?;
+        dir.to_owned()
+    } else {
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(runtime) =
+                std::env::var_os("XDG_RUNTIME_DIR").filter(|path| !path.is_empty())
+            {
+                let dir = PathBuf::from(runtime).join("term/paste");
+                fs::create_dir_all(&dir)?;
+                validate_dir(&dir, true)?;
+                dir
+            } else {
+                let root =
+                    std::env::temp_dir().join(format!("term-{}", unsafe { libc::geteuid() }));
+                let root_created = match fs::DirBuilder::new().mode(0o700).create(&root) {
+                    Ok(()) => true,
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
+                    Err(error) => return Err(error),
+                };
+                validate_dir(&root, root_created)?;
+                let dir = root.join("paste");
+                let dir_created = match fs::DirBuilder::new().mode(0o700).create(&dir) {
+                    Ok(()) => true,
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
+                    Err(error) => return Err(error),
+                };
+                validate_dir(&dir, dir_created)?;
+                dir
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let dir = std::env::temp_dir();
+            validate_dir(&dir, false)?;
+            dir
+        }
+    };
     for _ in 0..100 {
         let id = PRIVATE_FILE_ID.fetch_add(1, Ordering::Relaxed);
         let path = dir.join(format!("{prefix}-{}-{id}", std::process::id()));
@@ -249,7 +271,7 @@ mod tests {
     use std::fs;
     use std::io::{self, Read};
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::PathBuf;
     use std::process::Command;
     use std::thread;
@@ -398,7 +420,8 @@ mod tests {
         };
         let root = PathBuf::from(root);
         let path = private_file(None, "temp-test", b"contents").unwrap();
-        let expected = root.join("term/paste");
+        let uid = fs::metadata(&root).unwrap().uid();
+        let expected = root.join(format!("term-{uid}/paste"));
         assert_eq!(path.parent(), Some(expected.as_path()));
         fs::remove_file(path).unwrap();
     }
@@ -417,5 +440,54 @@ mod tests {
             .unwrap();
         assert!(status.success());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn private_file_rejects_fallback_child() {
+        if std::env::var_os("TERM_PASTE_REJECT_TEST").is_some() {
+            assert!(private_file(None, "rejected", b"contents").is_err());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn assert_fallback_rejected(root: &std::path::Path) {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "unix::tests::private_file_rejects_fallback_child",
+            ])
+            .env("TERM_PASTE_REJECT_TEST", "1")
+            .env("TMPDIR", root)
+            .env_remove("XDG_RUNTIME_DIR")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn private_file_rejects_insecure_fallback_directories() {
+        let base = std::env::temp_dir().join(format!("term-pty-fallback-{}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let uid = fs::metadata(&base).unwrap().uid();
+
+        let public_root = base.join("public");
+        fs::create_dir(&public_root).unwrap();
+        let public_dir = public_root.join(format!("term-{uid}"));
+        fs::create_dir(&public_dir).unwrap();
+        fs::set_permissions(&public_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_fallback_rejected(&public_root);
+        assert!(!public_dir.join("paste").exists());
+
+        let link_root = base.join("link");
+        fs::create_dir(&link_root).unwrap();
+        let target = link_root.join("target");
+        fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, link_root.join(format!("term-{uid}"))).unwrap();
+        assert_fallback_rejected(&link_root);
+        assert!(!target.join("paste").exists());
+
+        fs::remove_dir_all(base).unwrap();
     }
 }
