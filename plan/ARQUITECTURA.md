@@ -153,6 +153,16 @@ El árbol de paneles es de `term-app`; los módulos lo cambian solo con comandos
 | `Effect::Notify { title, body, slot }` | Cualquier módulo; `term-platform` muestra la notificación nativa y el clic ejecuta `pane.focus <slot>`. |
 | Módulos sin componente | `Module::start(config, cx)` al arrancar y tras cada recarga, con `[modules.<nombre>]`; despertar `cx.waker()` desde un hilo del módulo le manda `app.sync` por `on_bus` si se suscribió. |
 
+### Pestañas con entorno propio y CI por panel (ola 3, tanda 3c, aprobado 2026-11-23)
+
+| Pieza | Contrato |
+|---|---|
+| `tab.new [<componente>] [<json>]` | El objeto JSON se fusiona (claves de primer nivel) sobre `[modules.<módulo>]` solo para esa instancia. Desde módulos: `Command::new("tab.new", ["shell", json])`. |
+| Config por instancia de `shell` | `program`, `args`, `cwd`, `env` (mapa que se añade al entorno), `title` (título inicial hasta que llegue uno por OSC). |
+| `target/ci/result.json` | `tools/ci.sh` lo escribe al terminar: `{"sha", "ok": bool, "failed": "<paso>"\|null, "ts"}` (segundos Unix). |
+| Campo `ci` en `agents.state` | `mod-agents` lo añade a cada panel con `cwd` si existe `<toplevel>/target/ci/result.json` y su `sha` es el `HEAD` de ese worktree: `{"ok", "failed", "ts"}`; si el `sha` no coincide, `"stale": true`. |
+| `agents.launch <cuenta> <repo> <rama>` · `agents.resume <cuenta>` | `mod-agents`: crea (o reutiliza) el worktree `<repo>-wt/<rama>` y abre `tab.new shell {cwd, env: {CLAUDE_CONFIG_DIR}, program: "claude"[, args: ["--resume"]], title}`. Cuentas en `[modules.agents] accounts = { <nombre> = "<CLAUDE_CONFIG_DIR>" }`. |
+
 ## 6. Configuración y temas
 
 Ficheros en `~/.config/term/` (Linux) y `~/Library/Application Support/term/` o `~/.config/term/` (macOS):
