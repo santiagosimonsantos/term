@@ -27,6 +27,7 @@
 3. **Tests**: un test por criterio de hecho con lógica (rama, parseo, estado); los triviales no.
 4. **Evidencia**: lo visible (barra, panel, notificación) en `evidence/<agente>/` posterior al último cambio de código (salida de `tmux -L at-test capture-pane -p` o captura).
 5. **CI**: `tools/ci.sh 2>&1 | tail -8` con `ci: ok`.
+5b. **README**: si cambias algo visible para el usuario (comando, atajo, clave de config, segmento, herramienta, limitación que se arregla o aparece), `README.md` lo refleja en un commit propio.
 6. **Verificador**: si eres un subagente de Claude, `subagent_type: verificador`. Si eres codex o agy, pide la revisión al orquestador en tu informe; él lanza la revisión cruzada y el verificador.
 
 ## Integración por PR
