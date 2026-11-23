@@ -55,12 +55,12 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 | F-2 | Estado por panel desde hooks | un script de hooks escribe `<estado>/<pane>.json` (`~/.local/state/term/` o `~/Library/Application Support/term/`): cuenta, modelo, esfuerzo, % contexto, cwd/rama, estado; la barra lateral lo pinta | hecho (A-1 hooks Claude/codex/agy; A-2 mod-agents 2329572; G-1 barra lateral a05dc52, evidence/claude/g1-sidebar-agentes.png) |
 | F-3 | Saltar al panel que te necesita | cola de paneles esperando; una tecla va al siguiente | hecho (2329572; agents.next-waiting en mod-agents) |
 | F-4 | Respuestas rápidas | tecla/menú manda «sigue», «dale», «para»… a un panel o a todos los que esperan | hecho (A-2 agents.reply 2329572 + A-3 shell.send --submit e0dfacd; texto filtrado de ESC/C0/C1 en bracketed paste) |
-| F-5 | Lanzador único | `nuevo <cuenta> <repo> <rama>`: worktree + panel con nombre + agente con su config; color por cuenta | en curso · tanda 3c: C-4 (codex-3, tras C-0) |
+| F-5 | Lanzador único | `nuevo <cuenta> <repo> <rama>`: worktree + panel con nombre + agente con su config; color por cuenta | hecho (C-4 89bc982: agents.launch crea/reutiliza worktree y abre claude con su CLAUDE_CONFIG_DIR; evidence/claude/c4-launch.*). Color por cuenta: pendiente |
 | F-6 | Buzón en la barra | no leídos por destinatario (`orq-msg`, `./bus`); panel para leer | hecho (G-2 mod-inbox 8b6324a; segmento ✉ por agente con cursor raíz; evidence/claude/g2-inbox.png) |
 | F-7 | Registro de enjambre derivado | tabla agente / rutas / worktree desde paneles vivos; borrador para `ENJAMBRE.md` | hecho (C-1 tools/enjambre.sh, 4a210fa) |
 | F-8 | Recolector de worktrees | estado (mezclado, prunable, sin agente, sucio); borrado en lote solo con confirmación | hecho (C-2 tools/worktrees.sh, 42cfac1; --prune solo con «si», recomprueba antes de borrar, aborta si no puede leer los paneles) |
 | F-9 | Aviso de colisión | dos paneles editan la misma ruta → aviso | hecho (G-3, mod-agents: git status por repo cada 3 s con ≥2 paneles; collisions en agents.state + Notify) |
-| F-10 | `resume` entre cuentas | buscar sesiones y reanudar con la cuenta correcta | en curso · tanda 3c: C-4 (codex-3, tras C-0) |
+| F-10 | `resume` entre cuentas | buscar sesiones y reanudar con la cuenta correcta | hecho (C-4 89bc982: agents.resume abre claude --resume en la cuenta) |
 | F-11 | Restauración selectiva | restaurar solo paneles con agente vivo | en pausa (usuario, 2026-11-23) |
 | F-12 | Notificación nativa con contexto | «<agente> terminó / CI rojo»; clic → panel | hecho en Linux (07c3b2e; notify-send, clic → panel). macOS: se muestra pero el clic no vuelve (osascript; UNUserNotificationCenter exige app firmada). En vivo: sin probar (pendiente de permiso del usuario) |
 | F-13 | Pegado grande a fichero | pegados largos → fichero temporal y se manda la ruta | hecho (e0dfacd; pegado grande a fichero privado 0600 en dir 0700) |

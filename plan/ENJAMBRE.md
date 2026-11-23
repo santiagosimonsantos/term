@@ -14,6 +14,5 @@ Se edita y commitea **antes** de lanzar y al terminar un agente. Si unas rutas a
 
 | Agente | Orquestador | Encargo | Rutas | Worktree | Desde |
 |---|---|---|---|---|---|
-| agy | claude principal | C-4 | `modules/mod-agents/` | `~/dev/terminal-wt/agy` | 2026-11-23 |
 
 ## Avisos

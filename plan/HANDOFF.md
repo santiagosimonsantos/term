@@ -64,6 +64,7 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 - 2026-11-23 14:20: tandas 3a y 3b integradas (A-1..A-5, G-1, G-2, G-3). Ola 3: F-1,2,3,4,6,9,12,13 hechas; F-11 en pausa; quedan F-5, F-7, F-8, F-10, F-14 (tanda 3c, sin diseñar: necesita pestañas con entorno propio).
 - 2026-11-23 15:11: codex agotó la cuota otra vez (vuelve el 22-dic 17:38). C-0 y C-3 quedaron con cambios sin commitear en ~/dev/terminal-wt/codex y codex-2; los retoma agy (Gemini; su bolsa Claude vuelve ~18:20).
 - 2026-11-23: C-0 integrado (tab.new con config por instancia; mod-shell cwd/env/title; 2c4fa6e, terminado por agy). Desbloquea C-4.
+- 2026-11-23 15:30: tanda 3c integrada (C-0 tab.new con entorno, C-1 enjambre.sh, C-2 worktrees.sh, C-3 CI por panel, C-4 launch/resume). Ola 3 hecha salvo F-11 (en pausa). Pendientes menores: pintar ci y color de cuenta en la barra lateral, N-1 notify-send huérfano, N-2 relayout pierde pestañas.
 
 ### Cierre de la sesión 2026-11-22 (para retomar)
 - **Hecho**: ola 0 salvo B-4; ola 1 salvo T-9 (`grep` en `BACKLOG.md`: 15/40). `main` en verde (`tools/ci.sh`).
