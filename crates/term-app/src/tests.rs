@@ -1207,9 +1207,12 @@ fn runtime_keys_lose_to_config_keys_and_are_cleared_on_reload() {
     )
     .unwrap();
     let (mut app, s) = app_with_prefix(dir.clone(), &[("ctrl+p", "layout.toggle sidebar")]);
-    app.run(Command::parse("lua.bind ctrl+p probe.other").unwrap()).unwrap();
-    app.run(Command::parse("lua.bind ctrl+k probe.other").unwrap()).unwrap();
-    app.run(Command::parse("lua.bind ctrl+k probe.ping").unwrap()).unwrap();
+    app.run(Command::parse("lua.bind ctrl+p probe.other").unwrap())
+        .unwrap();
+    app.run(Command::parse("lua.bind ctrl+k probe.other").unwrap())
+        .unwrap();
+    app.run(Command::parse("lua.bind ctrl+k probe.ping").unwrap())
+        .unwrap();
     log(&s);
     app.input(key("ctrl+k"));
     assert_eq!(log(&s), ["cmd probe.ping"]);
@@ -1222,4 +1225,102 @@ fn runtime_keys_lose_to_config_keys_and_are_cleared_on_reload() {
     log(&s);
     app.input(key("ctrl+k"));
     assert_eq!(log(&s), ["probe key focused=true"]);
+}
+
+#[cfg(feature = "script")]
+#[test]
+fn init_lua_commands_and_keys_work_through_the_app() {
+    let dir = std::env::temp_dir().join(format!("term-app-script-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        "[layout]\ncenter = \"tabs(probe)\"\nleft = { component = \"sidebar\", width = 100 }\n\n[keys]\n\"ctrl+p\" = \"probe.ping\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("init.lua"),
+        r#"term.command("hola", "test", function(args) term.run("probe.chain " .. args[1]) end)
+term.on("probe.done", function() term.run("layout.toggle sidebar") end)
+term.key("ctrl+k", "lua.hola k")
+term.key("ctrl+p", "lua.hola p")"#,
+    )
+    .unwrap();
+    let shared = Shared::default();
+    let mut loaded = Loaded::default();
+    loaded.config.layout = with_sidebar();
+    loaded.config.keys = vec![(
+        KeyChord::parse("ctrl+p").unwrap(),
+        Command::parse("probe.ping").unwrap(),
+    )];
+    let mut app = App::new(
+        vec![
+            Box::new(ProbeModule {
+                shared: shared.clone(),
+                subscribe_layout: false,
+                tabs_component: false,
+            }),
+            Box::new(mod_script::ScriptModule::new(dir.join("init.lua"))),
+        ],
+        loaded,
+        dir.clone(),
+        Waker::new(|| {}),
+    );
+    app.start();
+    let settle = |app: &mut App, done: &dyn Fn(&App) -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !done(app) {
+            assert!(std::time::Instant::now() < deadline, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            app.sync_woken_components();
+        }
+    };
+    settle(&mut app, &|a| a.runtime_keys.len() == 2);
+    log(&shared);
+    assert!(app.command_specs().iter().any(|s| s.name == "lua."));
+
+    app.run(Command::parse("lua.hola x").unwrap()).unwrap();
+    settle(&mut app, &|a| !a.layout.zones[0].visible);
+    assert!(log(&shared).contains(&"cmd probe.chain".to_owned()));
+
+    let state = dir.join("ipc");
+    let (tx, rx) = mpsc::channel();
+    let server =
+        term_ipc::Server::start(&state, app.command_specs(), tx, Waker::new(|| {})).unwrap();
+    let sock = server.socket_path().to_owned();
+    let client = std::thread::spawn(move || {
+        let mut c = term_ipc::Client::connect(&sock).unwrap();
+        c.run("lua.hola", &["ipc".into()])
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !client.is_finished() {
+        assert!(std::time::Instant::now() < deadline, "ipc timed out");
+        app.serve(&rx);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    client.join().unwrap().unwrap();
+    drop(server);
+    settle(&mut app, &|a| a.layout.zones[0].visible);
+    log(&shared);
+
+    app.input(key("ctrl+k"));
+    settle(&mut app, &|a| !a.layout.zones[0].visible);
+    app.input(key("ctrl+p"));
+    assert_eq!(log(&shared).last().unwrap(), "cmd probe.ping");
+
+    fs::write(
+        dir.join("init.lua"),
+        r#"term.command("nuevo", "test", function() term.run("probe.ping") end)
+term.key("ctrl+j", "lua.nuevo")"#,
+    )
+    .unwrap();
+    app.reload_config();
+    settle(&mut app, &|a| a.runtime_keys.len() == 1);
+    log(&shared);
+    assert!(app.run(Command::parse("lua.hola x").unwrap()).is_err());
+    app.input(key("ctrl+k"));
+    assert_eq!(log(&shared), ["probe key focused=true"]);
+    app.input(key("ctrl+j"));
+    settle(&mut app, &|a| !shared.borrow().log.is_empty());
+    assert_eq!(log(&shared), ["cmd probe.ping"]);
+    fs::remove_dir_all(&dir).unwrap();
 }

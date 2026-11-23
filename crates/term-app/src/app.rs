@@ -198,6 +198,10 @@ impl App {
             .commands
             .values()
             .map(|(_, s)| s.clone())
+            .chain(self.registry.prefixes.keys().map(|&name| CommandSpec {
+                name,
+                help: "commands registered under this prefix",
+            }))
             .collect();
         specs.sort_by_key(|s| s.name);
         specs
