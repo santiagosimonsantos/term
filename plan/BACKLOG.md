@@ -64,7 +64,7 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 | F-11 | Restauración selectiva | restaurar solo paneles con agente vivo | en pausa (usuario, 2026-11-23) |
 | F-12 | Notificación nativa con contexto | «<agente> terminó / CI rojo»; clic → panel | hecho en Linux (07c3b2e; notify-send, clic → panel). macOS: se muestra pero el clic no vuelve (osascript; UNUserNotificationCenter exige app firmada). En vivo: sin probar (pendiente de permiso del usuario) |
 | F-13 | Pegado grande a fichero | pegados largos → fichero temporal y se manda la ruta | hecho (e0dfacd; pegado grande a fichero privado 0600 en dir 0700) |
-| F-14 | CI por panel | estado de CI de la rama del panel | en curso · tanda 3c: C-3 (codex-2) |
+| F-14 | CI por panel | estado de CI de la rama del panel | hecho (C-3 efebbaf: result.json con dirty; ci por panel en agents.state, stale por HEAD/ref/dirty). Pintarlo en la barra lateral: pendiente. Opcional: reconciliar watches solo si cambian los repos (vigila todo .git) |
 
 ## Ola 4: extras
 
