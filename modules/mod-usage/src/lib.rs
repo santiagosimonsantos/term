@@ -187,8 +187,12 @@ impl panel::UsageSource for IndexSource {
     }
 
     fn is_loading(&self) -> bool {
-        let s = self.snapshot();
-        s.today == 0 && s.rows.is_empty()
+        let handle = self
+            .handle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        !handle.ready()
     }
 }
 
@@ -283,8 +287,8 @@ impl UsageModule {
         let codex = home_subdir(".codex");
         let agy = home_subdir(".gemini/antigravity-cli");
         let cache = state_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join("usage-index.json");
+            .map(|dir| dir.join("usage-index.json"))
+            .unwrap_or_default();
         (index::Sources { claude, codex, agy }, cache)
     }
 
@@ -465,23 +469,10 @@ fn home_subdir(rel: &str) -> Option<PathBuf> {
 }
 
 fn state_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("TERM_SOCKET")
+    std::env::var_os("TERM_SOCKET")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .and_then(|socket| socket.parent().map(Path::to_path_buf))
-    {
-        return Some(dir);
-    }
-    if let Some(xdg) = std::env::var_os("XDG_STATE_HOME").filter(|s| !s.is_empty()) {
-        return Some(PathBuf::from(xdg).join("term"));
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let mac = home.join("Library/Application Support");
-    if mac.is_dir() {
-        Some(mac.join("term"))
-    } else {
-        Some(home.join(".local/state/term"))
-    }
 }
 
 fn threshold(config: &Value, key: &str, default: f64) -> f64 {
@@ -1051,5 +1042,226 @@ mod tests {
 
         panel.on_event(&sync, &mut ev_cx);
         assert!(!panel.damaged());
+    }
+
+    #[test]
+    fn usage_panel_without_sources_transitions_from_loading_to_sin_datos() {
+        use std::collections::HashMap;
+        use term_core::{Color, Event, Prim, Rect, Scene, Theme, ThemeValue};
+
+        let mut module = UsageModule::with_index_sources(index::Sources::default(), PathBuf::new());
+        let mut reg = Registry::default();
+        module.register(&mut reg.for_module(0, "usage"));
+
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wakes_cb = wakes.clone();
+        let mut create_cx = Ctx::new(
+            None,
+            true,
+            Waker::new(move || {
+                wakes_cb.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        let mut panel = module
+            .create("usage-panel", &json!({}), &mut create_cx)
+            .unwrap();
+
+        let mut vals = HashMap::new();
+        for tok in [
+            "ui.bg",
+            "ui.fg",
+            "ui.surface",
+            "ui.muted",
+            "ui.accent",
+            "ui.border.idle",
+            "ui.border.focus",
+            "ui.tab.active",
+            "ui.tab.idle",
+            "ui.tab.fg",
+            "ui.tab.active_fg",
+            "agents.state.working",
+            "chart.input",
+            "chart.output",
+            "chart.up",
+            "chart.down",
+            "provider.anthropic",
+            "provider.openai",
+            "provider.google",
+        ] {
+            vals.insert(tok.into(), ThemeValue::Color(Color::rgb8(220, 220, 220)));
+        }
+        let theme = Theme::new(vals, &reg.tokens);
+        let area = Rect::new(0.0, 0.0, 841.0, 677.0);
+
+        let mut first = Scene::default();
+        panel.draw(area, &mut first, &theme);
+        assert!(
+            first
+                .prims
+                .iter()
+                .any(|p| matches!(p, Prim::Text { text, .. } if text == "cargando…"))
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while wakes.load(Ordering::SeqCst) == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for empty scan"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        let sync = Event::Bus(BusEvent {
+            name: "app.sync".into(),
+            payload: Value::Null,
+        });
+        let mut ev_cx = Ctx::new(None, true, Waker::new(|| {}));
+        panel.on_event(&sync, &mut ev_cx);
+        assert!(panel.damaged());
+
+        let mut after = Scene::default();
+        panel.draw(area, &mut after, &theme);
+        assert!(
+            after
+                .prims
+                .iter()
+                .any(|p| matches!(p, Prim::Text { text, .. } if text == "sin datos"))
+        );
+        assert!(
+            !after
+                .prims
+                .iter()
+                .any(|p| matches!(p, Prim::Text { text, .. } if text == "cargando…"))
+        );
+    }
+
+    #[test]
+    fn two_usage_panels_share_single_index_handle_and_both_refresh() {
+        use std::collections::HashMap;
+        use term_core::{Color, Event, Prim, Rect, Scene, Theme, ThemeValue};
+
+        let root = TempDir::new("two-panels");
+        let claude_dir = root.path().join("claude-main");
+        let proj = claude_dir.join("projects/demo");
+        fs::create_dir_all(&proj).unwrap();
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let line = json!({
+            "timestamp": now_secs.saturating_sub(30),
+            "type": "assistant",
+            "message": {
+                "id": "m1",
+                "model": "claude-opus-4-6",
+                "usage": {
+                    "input_tokens": 5_000,
+                    "cache_read_input_tokens": 10_000,
+                    "output_tokens": 2_000
+                }
+            }
+        });
+        fs::write(proj.join("s1.jsonl"), format!("{line}\n")).unwrap();
+
+        let sources = index::Sources {
+            claude: vec![("main".into(), claude_dir)],
+            codex: None,
+            agy: None,
+        };
+        let mut module = UsageModule::with_index_sources(sources, PathBuf::new());
+        let mut reg = Registry::default();
+        module.register(&mut reg.for_module(0, "usage"));
+
+        let w1 = Arc::new(AtomicUsize::new(0));
+        let w2 = Arc::new(AtomicUsize::new(0));
+        let w1_cb = w1.clone();
+        let w2_cb = w2.clone();
+        let mut cx1 = Ctx::new(
+            None,
+            true,
+            Waker::new(move || {
+                w1_cb.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        let mut cx2 = Ctx::new(
+            None,
+            true,
+            Waker::new(move || {
+                w2_cb.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+
+        let mut p1 = module.create("usage-panel", &json!({}), &mut cx1).unwrap();
+        let first_handle = module
+            .index
+            .as_ref()
+            .unwrap()
+            .handle
+            .lock()
+            .unwrap()
+            .clone();
+        let mut p2 = module.create("usage-panel", &json!({}), &mut cx2).unwrap();
+        let second_handle = module
+            .index
+            .as_ref()
+            .unwrap()
+            .handle
+            .lock()
+            .unwrap()
+            .clone();
+        assert!(Arc::ptr_eq(&first_handle, &second_handle));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while w1.load(Ordering::SeqCst) == 0 || w2.load(Ordering::SeqCst) == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for both wakes"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        let mut vals = HashMap::new();
+        for tok in [
+            "ui.bg",
+            "ui.fg",
+            "ui.surface",
+            "ui.muted",
+            "ui.accent",
+            "ui.border.idle",
+            "ui.border.focus",
+            "ui.tab.active",
+            "ui.tab.idle",
+            "ui.tab.fg",
+            "ui.tab.active_fg",
+            "agents.state.working",
+            "chart.input",
+            "chart.output",
+            "chart.up",
+            "chart.down",
+            "provider.anthropic",
+            "provider.openai",
+            "provider.google",
+        ] {
+            vals.insert(tok.into(), ThemeValue::Color(Color::rgb8(220, 220, 220)));
+        }
+        let theme = Theme::new(vals, &reg.tokens);
+        let area = Rect::new(0.0, 0.0, 1000.0, 700.0);
+        let sync = Event::Bus(BusEvent {
+            name: "app.sync".into(),
+            payload: Value::Null,
+        });
+        let mut ev_cx = Ctx::new(None, true, Waker::new(|| {}));
+
+        for panel in [&mut p1, &mut p2] {
+            panel.on_event(&sync, &mut ev_cx);
+            let mut scene = Scene::default();
+            panel.draw(area, &mut scene, &theme);
+            assert!(
+                scene
+                    .prims
+                    .iter()
+                    .any(|p| matches!(p, Prim::Text { text, .. } if text == "claude-opus-4-6"))
+            );
+        }
     }
 }
