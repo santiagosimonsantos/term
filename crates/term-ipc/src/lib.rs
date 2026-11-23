@@ -223,24 +223,33 @@ pub fn default_state_dir() -> Option<PathBuf> {
 }
 
 /// `socket` > `TERM_SOCKET` > the only live instance in `dir`.
-pub fn resolve_socket(socket: Option<&Path>, dir: &Path) -> Result<PathBuf, String> {
-    if let Some(p) = socket {
-        return Ok(p.to_owned());
+pub fn resolve_client(
+    socket: Option<&Path>,
+    dir: &Path,
+) -> Result<(Client, Option<Vec<(String, String)>>), String> {
+    let path = socket.map(Path::to_owned).or_else(|| {
+        std::env::var_os(SOCKET_ENV)
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+    });
+    if let Some(path) = path {
+        let client = Client::connect(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        return Ok((client, None));
     }
-    if let Some(p) = std::env::var_os(SOCKET_ENV).filter(|p| !p.is_empty()) {
-        return Ok(PathBuf::from(p));
-    }
-    let mut live: Vec<PathBuf> = sys::candidate_sockets(dir)
+    let mut live: Vec<(PathBuf, Client, Vec<(String, String)>)> = sys::candidate_sockets(dir)
         .into_iter()
-        .filter(|p| {
-            Client::connect(p)
-                .and_then(|mut c| c.list().map_err(io::Error::other))
-                .is_ok()
+        .filter_map(|path| {
+            let mut client = Client::connect(&path).ok()?;
+            let commands = client.list().ok()?;
+            Some((path, client, commands))
         })
         .collect();
     match live.len() {
         0 => Err(format!("no running terminal in {}", dir.display())),
-        1 => Ok(live.remove(0)),
+        1 => {
+            let (_, client, commands) = live.pop().unwrap();
+            Ok((client, Some(commands)))
+        }
         n => Err(format!("{n} terminals running; choose one with --socket")),
     }
 }
@@ -524,10 +533,15 @@ mod tests {
                 let _ = s.write_all(b"garbage\n");
             }
         });
-        assert!(resolve_socket(None, &dir).is_err());
+        assert!(resolve_client(None, &dir).is_err());
         t.join().unwrap();
         let (server, _rx, _w) = start(&dir);
-        assert_eq!(resolve_socket(None, &dir).unwrap(), server.socket_path());
+        let (client, commands) = resolve_client(None, &dir).unwrap();
+        drop(client);
+        assert_eq!(
+            commands,
+            Some(vec![("theme.set".into(), "Set the theme".into())])
+        );
         drop(server);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -544,14 +558,21 @@ mod tests {
     }
 
     #[test]
-    fn resolves_the_only_live_socket() {
+    fn resolves_the_only_live_socket_and_reuses_its_command_list() {
         let dir = tmp("res");
         let (server, _rx, _w) = start(&dir);
         if std::env::var_os(SOCKET_ENV).is_none() {
-            assert_eq!(resolve_socket(None, &dir).unwrap(), server.socket_path());
+            let (client, commands) = resolve_client(None, &dir).unwrap();
+            drop(client);
+            assert_eq!(
+                commands,
+                Some(vec![("theme.set".into(), "Set the theme".into())])
+            );
         }
+        let (client, commands) = resolve_client(Some(server.socket_path()), &dir).unwrap();
+        drop(client);
+        assert!(commands.is_none());
         drop(server);
-        assert!(resolve_socket(Some(Path::new("/x")), &dir).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

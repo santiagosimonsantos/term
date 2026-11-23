@@ -1,8 +1,6 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use term_ipc::Client;
-
 const USAGE: &str = "usage: termctl [--socket PATH] run <command> [args...] | list";
 
 fn main() -> ExitCode {
@@ -24,8 +22,7 @@ fn run() -> Result<(), String> {
     }
     let verb = args.next().ok_or(USAGE)?;
     let dir = term_ipc::default_state_dir().ok_or("HOME is not set")?;
-    let path = term_ipc::resolve_socket(socket.as_deref(), &dir)?;
-    let mut client = Client::connect(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (mut client, resolved_list) = term_ipc::resolve_client(socket.as_deref(), &dir)?;
     match verb.as_str() {
         "run" => {
             let name = args.next().ok_or(USAGE)?;
@@ -33,7 +30,11 @@ fn run() -> Result<(), String> {
             client.run(&name, &rest)
         }
         "list" => {
-            for (name, help) in client.list()? {
+            let commands = match resolved_list {
+                Some(commands) => commands,
+                None => client.list()?,
+            };
+            for (name, help) in commands {
                 println!("{name}\t{help}");
             }
             Ok(())
