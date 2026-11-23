@@ -1105,3 +1105,121 @@ fn font_size_updates_cell_publishes_on_change_and_rejects_invalid() {
 
     let _ = fs::remove_dir_all(dir);
 }
+
+struct PrefixProbe(Shared);
+
+impl Module for PrefixProbe {
+    fn name(&self) -> &'static str {
+        "pfx"
+    }
+
+    fn register(&mut self, reg: &mut ModuleRegistry<'_>) {
+        reg.command_prefix("lua.");
+        reg.command_prefix("probe.");
+        reg.subscribe("*");
+    }
+
+    fn create(
+        &mut self,
+        _: &str,
+        _: &serde_json::Value,
+        _: &mut Ctx,
+    ) -> Option<Box<dyn Component>> {
+        None
+    }
+
+    fn command(&mut self, cmd: &Command, cx: &mut Ctx) -> Result<(), String> {
+        self.0
+            .borrow_mut()
+            .log
+            .push(format!("pfx {} {}", cmd.name, cmd.args.join(" ")));
+        if cmd.name == "lua.bind" {
+            let chord = KeyChord::parse(&cmd.args[0]).ok_or("bad chord")?;
+            let bound = Command::parse(&cmd.args[1..].join(" ")).ok_or("bad command")?;
+            cx.effect(Effect::BindKey(chord, bound));
+        }
+        Ok(())
+    }
+
+    fn on_bus(&mut self, ev: &BusEvent, _: &mut Ctx) {
+        self.0.borrow_mut().log.push(format!("pfx bus {}", ev.name));
+    }
+}
+
+fn app_with_prefix(config_dir: PathBuf, keys: &[(&str, &str)]) -> (App, Shared) {
+    let shared = Shared::default();
+    let mut loaded = Loaded::default();
+    loaded.config.layout = with_sidebar();
+    loaded.config.keys = keys
+        .iter()
+        .map(|(k, c)| (KeyChord::parse(k).unwrap(), Command::parse(c).unwrap()))
+        .collect();
+    let mut app = App::new(
+        vec![
+            Box::new(ProbeModule {
+                shared: shared.clone(),
+                subscribe_layout: false,
+                tabs_component: false,
+            }),
+            Box::new(PrefixProbe(shared.clone())),
+        ],
+        loaded,
+        config_dir,
+        Waker::new(|| {}),
+    );
+    app.start();
+    shared.borrow_mut().log.clear();
+    (app, shared)
+}
+
+#[test]
+fn prefix_commands_go_to_their_module_unless_an_exact_owner_exists() {
+    let (mut app, s) = app_with_prefix(PathBuf::from("/nonexistent"), &[]);
+    app.run(Command::parse("probe.ping").unwrap()).unwrap();
+    app.run(Command::parse("probe.other").unwrap()).unwrap();
+    app.run(Command::parse("lua.hola x").unwrap()).unwrap();
+    assert!(app.run(Command::parse("nope.x").unwrap()).is_err());
+    let cmds: Vec<_> = log(&s)
+        .into_iter()
+        .filter(|l| !l.starts_with("pfx bus"))
+        .collect();
+    assert_eq!(
+        cmds,
+        ["cmd probe.ping", "pfx probe.other ", "pfx lua.hola x"]
+    );
+}
+
+#[test]
+fn star_subscriber_receives_every_published_event() {
+    let (mut app, s) = app_with_prefix(PathBuf::from("/nonexistent"), &[]);
+    app.run(Command::parse("probe.chain").unwrap()).unwrap();
+    let l = log(&s);
+    assert!(l.contains(&"pfx bus probe.done".to_owned()), "{l:?}");
+}
+
+#[test]
+fn runtime_keys_lose_to_config_keys_and_are_cleared_on_reload() {
+    let dir = std::env::temp_dir().join(format!("term-app-bindkey-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("config.toml"),
+        "[layout]\ncenter = \"tabs(probe)\"\nleft = { component = \"sidebar\", width = 100 }\n\n[keys]\n\"ctrl+p\" = \"layout.toggle sidebar\"\n",
+    )
+    .unwrap();
+    let (mut app, s) = app_with_prefix(dir.clone(), &[("ctrl+p", "layout.toggle sidebar")]);
+    app.run(Command::parse("lua.bind ctrl+p probe.other").unwrap()).unwrap();
+    app.run(Command::parse("lua.bind ctrl+k probe.other").unwrap()).unwrap();
+    app.run(Command::parse("lua.bind ctrl+k probe.ping").unwrap()).unwrap();
+    log(&s);
+    app.input(key("ctrl+k"));
+    assert_eq!(log(&s), ["cmd probe.ping"]);
+    app.input(key("ctrl+p"));
+    assert!(!app.layout.zones[0].visible);
+    assert!(log(&s).iter().all(|l| l.starts_with("pfx bus")));
+
+    app.reload_config();
+    fs::remove_dir_all(&dir).unwrap();
+    log(&s);
+    app.input(key("ctrl+k"));
+    assert_eq!(log(&s), ["probe key focused=true"]);
+}

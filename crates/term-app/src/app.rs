@@ -77,6 +77,7 @@ pub struct App {
     theme: Theme,
     opacity: f32,
     keys: Vec<(KeyChord, Command)>,
+    runtime_keys: Vec<(KeyChord, Command)>,
     waker: Waker,
     component_wakes: Arc<Mutex<HashSet<SlotId>>>,
     module_wakes: Arc<Mutex<HashSet<usize>>>,
@@ -127,6 +128,7 @@ impl App {
             theme: Theme::default(),
             opacity: 1.0,
             keys: Vec::new(),
+            runtime_keys: Vec::new(),
             loaded,
             waker,
             component_wakes: Arc::new(Mutex::new(HashSet::new())),
@@ -205,6 +207,7 @@ impl App {
         let old = self.loaded.config.layout.clone();
         let old_font = self.loaded.config.font.clone();
         self.loaded = self.loaded.reload(&self.config_dir);
+        self.runtime_keys.clear();
         self.apply_config();
         if self.loaded.config.layout != old {
             self.relayout();
@@ -254,10 +257,18 @@ impl App {
         }
         let c = &self.loaded.config;
         self.opacity = c.window.opacity.clamp(0.0, 1.0);
-        self.keys = c
+        self.rebuild_keys();
+        self.set_theme(self.loaded.theme_values.clone());
+    }
+
+    fn rebuild_keys(&mut self) {
+        self.keys = self
+            .loaded
+            .config
             .keys
             .iter()
             .cloned()
+            .chain(self.runtime_keys.iter().cloned())
             .chain(
                 term_platform::default_keys()
                     .iter()
@@ -267,7 +278,6 @@ impl App {
             )
             .chain(self.registry.keys.iter().cloned())
             .collect();
-        self.set_theme(self.loaded.theme_values.clone());
     }
 
     fn set_theme(&mut self, values: HashMap<String, ThemeValue>) {
@@ -981,6 +991,11 @@ impl App {
                 }
                 Effect::Damage(s) => {
                     self.damaged.insert(s);
+                }
+                Effect::BindKey(chord, cmd) => {
+                    self.runtime_keys.retain(|(c, _)| *c != chord);
+                    self.runtime_keys.push((chord, cmd));
+                    self.rebuild_keys();
                 }
                 other => self.outbox.push(other),
             }
