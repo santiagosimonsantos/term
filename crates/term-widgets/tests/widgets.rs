@@ -5,61 +5,37 @@ use term_widgets::{
     Badge, BarItem, BigNumber, Button, Card, Heatmap, ListItem, SelectList, Sparkline, TOKENS,
     Table, TextMetrics, draw_badge, draw_bars, draw_big_number, draw_button, draw_card,
     draw_heatmap, draw_list, draw_sparkline, draw_tab_strip, draw_table, register_tokens,
+    truncate_ellipsis,
 };
 
 fn empty_theme() -> Theme {
     Theme::new(HashMap::new(), TOKENS)
 }
 
+fn c(r: u8, g: u8, b: u8) -> Color {
+    Color::rgb8(r, g, b)
+}
+
 fn populated_theme() -> Theme {
-    let vals = HashMap::from([
-        ("ui.bg".into(), ThemeValue::Color(Color::rgb8(16, 16, 18))),
-        (
-            "ui.fg".into(),
-            ThemeValue::Color(Color::rgb8(214, 214, 214)),
-        ),
-        (
-            "ui.surface".into(),
-            ThemeValue::Color(Color::rgb8(22, 22, 26)),
-        ),
-        (
-            "ui.muted".into(),
-            ThemeValue::Color(Color::rgb8(122, 127, 138)),
-        ),
-        (
-            "ui.accent".into(),
-            ThemeValue::Color(Color::rgb8(245, 169, 127)),
-        ),
-        (
-            "ui.border.idle".into(),
-            ThemeValue::Color(Color::rgb8(42, 42, 48)),
-        ),
-        (
-            "ui.border.focus".into(),
-            ThemeValue::Color(Color::rgb8(245, 169, 127)),
-        ),
-        (
-            "ui.tab.active".into(),
-            ThemeValue::Color(Color::rgb8(30, 30, 36)),
-        ),
-        (
-            "ui.tab.idle".into(),
-            ThemeValue::Color(Color::rgb8(20, 20, 23)),
-        ),
-        (
-            "ui.tab.fg".into(),
-            ThemeValue::Color(Color::rgb8(122, 127, 138)),
-        ),
-        (
-            "ui.tab.active_fg".into(),
-            ThemeValue::Color(Color::rgb8(214, 214, 214)),
-        ),
-        (
-            "agents.state.working".into(),
-            ThemeValue::Color(Color::rgb8(97, 175, 239)),
-        ),
-    ]);
-    Theme::new(vals, TOKENS)
+    let entries: &[(&str, Color)] = &[
+        ("ui.bg", c(16, 16, 18)),
+        ("ui.fg", c(214, 214, 214)),
+        ("ui.surface", c(22, 22, 26)),
+        ("ui.muted", c(122, 127, 138)),
+        ("ui.accent", c(245, 169, 127)),
+        ("ui.border.idle", c(42, 42, 48)),
+        ("ui.border.focus", c(245, 169, 127)),
+        ("ui.tab.active", c(30, 30, 36)),
+        ("ui.tab.idle", c(20, 20, 23)),
+        ("ui.tab.fg", c(122, 127, 138)),
+        ("ui.tab.active_fg", c(220, 225, 230)),
+        ("agents.state.working", c(97, 175, 239)),
+    ];
+    let map = entries
+        .iter()
+        .map(|&(k, col)| (k.to_string(), ThemeValue::Color(col)))
+        .collect();
+    Theme::new(map, TOKENS)
 }
 
 fn assert_scene_within(scene: &Scene, area: Rect, allow_text_oversize: bool, metrics: TextMetrics) {
@@ -68,20 +44,9 @@ fn assert_scene_within(scene: &Scene, area: Rect, allow_text_oversize: bool, met
     for prim in &scene.prims {
         match prim {
             Prim::Rect { rect, .. } => {
-                assert!(rect.x >= area.x - eps, "rect.x {} < {}", rect.x, area.x);
-                assert!(rect.y >= area.y - eps, "rect.y {} < {}", rect.y, area.y);
-                assert!(
-                    rect.x + rect.w <= area.x + area.w + eps,
-                    "rect right {} > {}",
-                    rect.x + rect.w,
-                    area.x + area.w
-                );
-                assert!(
-                    rect.y + rect.h <= area.y + area.h + eps,
-                    "rect bottom {} > {}",
-                    rect.y + rect.h,
-                    area.y + area.h
-                );
+                assert!(rect.x >= area.x - eps && rect.y >= area.y - eps);
+                assert!(rect.x + rect.w <= area.x + area.w + eps);
+                assert!(rect.y + rect.h <= area.y + area.h + eps);
             }
             Prim::Line { from, to, .. } => {
                 assert!(from.x >= area.x - eps && from.x <= area.x + area.w + eps);
@@ -136,12 +101,21 @@ fn tokens_register_and_resolve_without_missing() {
 }
 
 #[test]
+fn truncate_ellipsis_handles_zero_one_and_exact_boundary() {
+    assert_eq!(truncate_ellipsis("abcd", 0.0, 8.0), "");
+    assert_eq!(truncate_ellipsis("abcd", 7.9, 8.0), "");
+    assert_eq!(truncate_ellipsis("abcd", 8.0, 8.0), "…");
+    assert_eq!(truncate_ellipsis("abcd", 24.0, 8.0), "ab…");
+    assert_eq!(truncate_ellipsis("abcd", 31.9, 8.0), "ab…");
+    assert_eq!(truncate_ellipsis("abcd", 32.0, 8.0), "abcd");
+}
+
+#[test]
 fn card_truncates_title_stays_in_rect_and_uses_theme() {
     let m = TextMetrics::new(8.0, 16.0);
     let area = Rect::new(10.0, 20.0, 120.0, 80.0);
     let card = Card {
         title: Some("Very Long Card Header Title"),
-        ..Card::default()
     };
 
     let mut s_empty = Scene::default();
@@ -158,9 +132,14 @@ fn card_truncates_title_stays_in_rect_and_uses_theme() {
             .any(|p| matches!(p, Prim::Text { text, .. } if text.ends_with('…')))
     );
 
+    let theme = populated_theme();
     let mut s_full = Scene::default();
-    draw_card(&mut s_full, area, &populated_theme(), m, &card);
-    assert!(matches!(s_full.prims[0], Prim::Rect { fill, .. } if fill != Color::TRANSPARENT));
+    draw_card(&mut s_full, area, &theme, m, &card);
+    assert!(matches!(
+        &s_full.prims[0],
+        Prim::Rect { fill, border: Some(b), .. }
+            if *fill == theme.color("ui.surface") && b.color == theme.color("ui.border.idle")
+    ));
 }
 
 #[test]
@@ -185,14 +164,13 @@ fn big_number_truncates_and_respects_theme() {
             .any(|p| matches!(p, Prim::Text { text, .. } if text.ends_with('…')))
     );
 
+    let theme = populated_theme();
     let mut s_full = Scene::default();
-    draw_big_number(&mut s_full, area, &populated_theme(), m, &stat);
-    assert!(
-        s_full
-            .prims
-            .iter()
-            .any(|p| matches!(p, Prim::Text { style, .. } if style.color != Color::TRANSPARENT))
-    );
+    draw_big_number(&mut s_full, area, &theme, m, &stat);
+    assert!(matches!(
+        &s_full.prims[0],
+        Prim::Text { style, .. } if style.color == theme.color("ui.accent")
+    ));
 }
 
 #[test]
@@ -201,8 +179,6 @@ fn sparkline_handles_series_and_empty_theme() {
     let area = Rect::new(5.0, 5.0, 140.0, 40.0);
     let spark = Sparkline {
         values: &[1.0, 4.0, 2.0, 8.0, 5.0],
-        line_width: 2.0,
-        token: None,
     };
 
     let mut s_empty = Scene::default();
@@ -216,13 +192,14 @@ fn sparkline_handles_series_and_empty_theme() {
         .count();
     assert_eq!(line_count, 4);
 
+    let theme = populated_theme();
     let mut s_full = Scene::default();
-    draw_sparkline(&mut s_full, area, &populated_theme(), &spark);
+    draw_sparkline(&mut s_full, area, &theme, &spark);
     assert!(
         s_full
             .prims
             .iter()
-            .any(|p| matches!(p, Prim::Line { color, .. } if *color != Color::TRANSPARENT))
+            .any(|p| matches!(p, Prim::Line { color, .. } if *color == theme.color("ui.accent")))
     );
 }
 
@@ -235,13 +212,11 @@ fn bars_clamp_ratios_truncate_labels_and_stay_in_rect() {
             label: "Very Long Account Name",
             value: 150.0,
             max: 100.0,
-            token: None,
         },
         BarItem {
             label: "Codex",
             value: 40.0,
             max: 100.0,
-            token: None,
         },
     ];
 
@@ -256,26 +231,26 @@ fn bars_clamp_ratios_truncate_labels_and_stay_in_rect() {
             .any(|p| matches!(p, Prim::Text { text, .. } if text.ends_with('…')))
     );
 
+    let theme = populated_theme();
     let mut s_full = Scene::default();
-    draw_bars(&mut s_full, area, &populated_theme(), m, &bars);
+    draw_bars(&mut s_full, area, &theme, m, &bars);
     assert!(
         s_full
             .prims
             .iter()
-            .any(|p| matches!(p, Prim::Rect { fill, .. } if *fill != Color::TRANSPARENT))
+            .any(|p| matches!(p, Prim::Rect { fill, .. } if *fill == theme.color("ui.accent")))
     );
 }
 
 #[test]
-fn heatmap_draws_grid_within_rect_and_uses_theme() {
+fn heatmap_maps_thresholds_and_stays_in_rect() {
     let m = TextMetrics::new(8.0, 16.0);
-    let area = Rect::new(20.0, 30.0, 120.0, 60.0);
-    let values = [0.0, 0.2, 0.5, 0.9, 0.1, 0.6];
+    let area = Rect::new(20.0, 30.0, 180.0, 60.0);
+    let values = [0.0, 0.34, 0.35, 0.69, 0.70, 1.0];
     let map = Heatmap {
-        cols: 3,
-        rows: 2,
+        cols: 6,
+        rows: 1,
         values: &values,
-        gap: 4.0,
     };
 
     let mut s_empty = Scene::default();
@@ -284,28 +259,42 @@ fn heatmap_draws_grid_within_rect_and_uses_theme() {
     assert_all_colors_transparent(&s_empty);
     assert_eq!(s_empty.prims.len(), 6);
 
+    let theme = populated_theme();
     let mut s_full = Scene::default();
-    draw_heatmap(&mut s_full, area, &populated_theme(), &map);
-    assert!(
-        s_full
-            .prims
-            .iter()
-            .any(|p| matches!(p, Prim::Rect { fill, .. } if *fill != Color::TRANSPARENT))
+    draw_heatmap(&mut s_full, area, &theme, &map);
+    let fills: Vec<Color> = s_full
+        .prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Rect { fill, .. } => Some(*fill),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fills,
+        vec![
+            theme.color("ui.bg"),
+            theme.color("ui.border.idle"),
+            theme.color("agents.state.working"),
+            theme.color("agents.state.working"),
+            theme.color("ui.accent"),
+            theme.color("ui.accent"),
+        ]
     );
 }
 
 #[test]
-fn table_truncates_cells_returns_hits_and_stays_in_rect() {
+fn table_handles_ragged_rows_truncates_and_returns_hits() {
     let m = TextMetrics::new(8.0, 16.0);
-    let area = Rect::new(0.0, 0.0, 160.0, 80.0);
-    let r0 = ["LongModelName", "1234567890"];
-    let r1 = ["Sonnet", "99%"];
-    let r2 = ["HiddenRow", "0%"];
-    let rows: [&[&str]; 3] = [&r0, &r1, &r2];
+    let area = Rect::new(0.0, 0.0, 180.0, 50.0);
+    let r0: &[&str] = &["ShortFirstRow"];
+    let r1: &[&str] = &["LongModelName", "99%", "Col3"];
+    let r2: &[&str] = &["Hidden", "0%", "X"];
+    let rows: &[&[&str]] = &[r0, r1, r2];
     let table = Table {
-        headers: &["Model", "Usage"],
-        rows: &rows,
-        weights: &[2.0, 1.0],
+        headers: &[],
+        rows,
+        weights: &[],
     };
 
     let mut s_empty = Scene::default();
@@ -320,54 +309,8 @@ fn table_truncates_cells_returns_hits_and_stays_in_rect() {
         s_empty
             .prims
             .iter()
-            .any(|p| matches!(p, Prim::Text { text, .. } if text.ends_with('…')))
+            .any(|p| matches!(p, Prim::Text { text, .. } if text == "Col3"))
     );
-
-    let mut s_full = Scene::default();
-    draw_table(&mut s_full, area, &populated_theme(), m, &table);
-    assert!(
-        s_full
-            .prims
-            .iter()
-            .any(|p| matches!(p, Prim::Text { style, .. } if style.color != Color::TRANSPARENT))
-    );
-}
-
-#[test]
-fn select_list_returns_hits_truncates_and_respects_empty_theme() {
-    let m = TextMetrics::new(8.0, 16.0);
-    let area = Rect::new(4.0, 4.0, 180.0, 90.0);
-    let items = [
-        ListItem {
-            label: "First Very Long Pane Title",
-            detail: Some("~/dev/very-long-workspace-path"),
-            badge: Some("working"),
-        },
-        ListItem {
-            label: "Second",
-            detail: Some("~/dev/app"),
-            badge: None,
-        },
-        ListItem {
-            label: "Third",
-            detail: Some("~/dev/extra"),
-            badge: None,
-        },
-    ];
-    let list = SelectList {
-        items: &items,
-        selected: Some(0),
-        scroll: 0,
-    };
-
-    let mut s_empty = Scene::default();
-    let hits = draw_list(&mut s_empty, area, &empty_theme(), m, &list);
-    assert_scene_within(&s_empty, area, false, m);
-    assert_all_colors_transparent(&s_empty);
-    assert_eq!(hits.len(), 2);
-    assert_eq!(hits[0].1, 0);
-    assert_eq!(hits[1].1, 1);
-    assert!(hits[0].0.y + hits[0].0.h <= hits[1].0.y);
     assert!(
         s_empty
             .prims
@@ -375,18 +318,81 @@ fn select_list_returns_hits_truncates_and_respects_empty_theme() {
             .any(|p| matches!(p, Prim::Text { text, .. } if text.ends_with('…')))
     );
 
+    let theme = populated_theme();
     let mut s_full = Scene::default();
-    draw_list(&mut s_full, area, &populated_theme(), m, &list);
+    draw_table(&mut s_full, area, &theme, m, &table);
     assert!(
         s_full
             .prims
             .iter()
-            .any(|p| matches!(p, Prim::Rect { fill, .. } if *fill != Color::TRANSPARENT))
+            .any(|p| matches!(p, Prim::Text { style, .. } if style.color == theme.color("ui.fg")))
     );
 }
 
 #[test]
-fn button_and_tab_strip_return_hits_truncate_and_use_theme() {
+fn select_list_scrolls_truncates_and_marks_selected_colors() {
+    let m = TextMetrics::new(8.0, 16.0);
+    let area = Rect::new(4.0, 4.0, 180.0, 90.0);
+    let items = [
+        ListItem {
+            label: "Scrolled Out",
+            detail: Some("~/dev/old"),
+            badge: None,
+        },
+        ListItem {
+            label: "First Visible Very Long Title",
+            detail: Some("~/dev/very-long-workspace-path"),
+            badge: Some("working"),
+        },
+        ListItem {
+            label: "Selected Item",
+            detail: Some("~/dev/app"),
+            badge: None,
+        },
+    ];
+    let list = SelectList {
+        items: &items,
+        selected: Some(2),
+        scroll: 1,
+    };
+
+    let mut s_empty = Scene::default();
+    let hits = draw_list(&mut s_empty, area, &empty_theme(), m, &list);
+    assert_scene_within(&s_empty, area, false, m);
+    assert_all_colors_transparent(&s_empty);
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].1, 1);
+    assert_eq!(hits[1].1, 2);
+    assert!(hits[0].0.y + hits[0].0.h <= hits[1].0.y);
+    assert!(
+        s_empty
+            .prims
+            .iter()
+            .any(|p| matches!(p, Prim::Text { text, .. } if text.ends_with('…')))
+    );
+    assert!(
+        !s_empty
+            .prims
+            .iter()
+            .any(|p| matches!(p, Prim::Text { text, .. } if text == "Scrolled Out"))
+    );
+
+    let theme = populated_theme();
+    let mut s_full = Scene::default();
+    draw_list(&mut s_full, area, &theme, m, &list);
+    assert!(
+        s_full
+            .prims
+            .iter()
+            .any(|p| matches!(p, Prim::Rect { fill, .. } if *fill == theme.color("ui.tab.active")))
+    );
+    assert!(s_full.prims.iter().any(
+        |p| matches!(p, Prim::Text { style, .. } if style.color == theme.color("ui.tab.active_fg"))
+    ));
+}
+
+#[test]
+fn button_and_tab_strip_distinguish_active_focus_and_empty_theme() {
     let m = TextMetrics::new(8.0, 16.0);
     let btn_area = Rect::new(10.0, 10.0, 80.0, 28.0);
     let mut s_btn = Scene::default();
@@ -404,31 +410,70 @@ fn button_and_tab_strip_return_hits_truncate_and_use_theme() {
     assert_eq!(hit, btn_area);
     assert_scene_within(&s_btn, btn_area, false, m);
     assert_all_colors_transparent(&s_btn);
+
+    let strip_area = Rect::new(0.0, 0.0, 140.0, 28.0);
+    let tabs = [
+        Button {
+            label: "Very Long Tab One",
+            active: true,
+            focused: true,
+        },
+        Button {
+            label: "Very Long Tab Two",
+            active: false,
+            focused: false,
+        },
+    ];
+    let mut s_tabs_empty = Scene::default();
+    let empty_hits = draw_tab_strip(&mut s_tabs_empty, strip_area, &empty_theme(), m, &tabs);
+    assert_eq!(empty_hits.len(), 2);
+    assert_scene_within(&s_tabs_empty, strip_area, false, m);
+    assert_all_colors_transparent(&s_tabs_empty);
     assert!(
-        s_btn
+        s_tabs_empty
             .prims
             .iter()
             .any(|p| matches!(p, Prim::Text { text, .. } if text.ends_with('…')))
     );
 
-    let strip_area = Rect::new(0.0, 0.0, 160.0, 28.0);
-    let tabs = [
-        Button {
-            label: "Shell One",
-            active: true,
-            focused: false,
-        },
-        Button {
-            label: "Shell Two",
-            active: false,
-            focused: false,
-        },
-    ];
+    let theme = populated_theme();
     let mut s_tabs = Scene::default();
-    let hits = draw_tab_strip(&mut s_tabs, strip_area, &populated_theme(), m, &tabs, 4.0);
+    let hits = draw_tab_strip(&mut s_tabs, strip_area, &theme, m, &tabs);
     assert_eq!(hits.len(), 2);
     assert!(hits[0].0.x + hits[0].0.w < hits[1].0.x);
     assert_scene_within(&s_tabs, strip_area, false, m);
+
+    let rects: Vec<(Color, Color)> = s_tabs
+        .prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Rect {
+                fill,
+                border: Some(b),
+                ..
+            } => Some((*fill, b.color)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rects,
+        vec![
+            (theme.color("ui.tab.active"), theme.color("ui.border.focus")),
+            (theme.color("ui.tab.idle"), theme.color("ui.border.idle")),
+        ]
+    );
+    let texts: Vec<Color> = s_tabs
+        .prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { style, .. } => Some(style.color),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        vec![theme.color("ui.tab.active_fg"), theme.color("ui.tab.fg")]
+    );
 }
 
 #[test]
@@ -437,8 +482,6 @@ fn badge_truncates_returns_hit_rect_and_uses_theme() {
     let area = Rect::new(12.0, 12.0, 64.0, 24.0);
     let badge = Badge {
         text: "waiting-input",
-        bg_token: None,
-        fg_token: None,
     };
 
     let mut s_empty = Scene::default();
@@ -453,12 +496,11 @@ fn badge_truncates_returns_hit_rect_and_uses_theme() {
             .any(|p| matches!(p, Prim::Text { text, .. } if text.ends_with('…')))
     );
 
+    let theme = populated_theme();
     let mut s_full = Scene::default();
-    draw_badge(&mut s_full, area, &populated_theme(), m, &badge);
-    assert!(
-        s_full
-            .prims
-            .iter()
-            .any(|p| matches!(p, Prim::Rect { fill, .. } if *fill != Color::TRANSPARENT))
-    );
+    draw_badge(&mut s_full, area, &theme, m, &badge);
+    assert!(matches!(
+        &s_full.prims[0],
+        Prim::Rect { fill, .. } if *fill == theme.color("ui.surface")
+    ));
 }
