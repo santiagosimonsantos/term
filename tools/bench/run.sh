@@ -105,11 +105,11 @@ TOML
 
 write_cat_config() {
     mkdir -p "$XDG_CONFIG_HOME/term"
-    python3 - "$XDG_CONFIG_HOME/term/config.toml" "$command" <<'PY'
+    python3 - "$XDG_CONFIG_HOME/term/config.toml" <<'PY'
 import json
 import sys
 
-path, command = sys.argv[1:]
+path = sys.argv[1]
 with open(path, "w", encoding="utf-8") as output:
     output.write('[layout]\ncenter = "tabs(shell)"\n\n[modules.shell]\n')
     output.write('program = "/bin/sh"\n')
@@ -118,7 +118,8 @@ PY
 }
 
 wait_file() {
-    local path=$1 seconds=$2 owner=${3:-} deadline=$((SECONDS + seconds))
+    local path=$1 seconds=$2 owner=${3:-}
+    local deadline=$((SECONDS + seconds))
     while ((SECONDS < deadline)); do
         [[ -s $path ]] && return 0
         if [[ -n $owner ]] && ! kill -0 "$owner" 2>/dev/null; then
