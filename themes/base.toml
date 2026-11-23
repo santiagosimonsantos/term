@@ -17,5 +17,10 @@ statusbar = { bg = "#141417", fg = "#a8a8a8", opacity = 1.0 }
 border    = { focus = "#7799cc", idle = "#2a2a30" }
 tab       = { active = "#1e1e24", idle = "#141417", fg = "#7a7f8a", active_fg = "#d6d6d6" }
 
+[tabs]
+active = "#1e1e24"
+idle = "#141417"
+fg = "#7a7f8a"
+
 [agents]
 state = { working = "#4477cc", waiting = "#cc9933", error = "#cc4444", done = "#44aa44" }
