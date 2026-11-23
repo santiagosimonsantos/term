@@ -847,6 +847,7 @@ fn collect_jsonl(dir: &Path, kind: &SourceKind, out: &mut BTreeMap<PathBuf, Sour
 struct WorkerState {
     stop: bool,
     pending: bool,
+    scanned: bool,
     snapshot: UsageStats,
 }
 
@@ -863,6 +864,14 @@ impl Handle {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .snapshot
             .clone()
+    }
+
+    pub fn ready(&self) -> bool {
+        self.shared
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .scanned
     }
 
     pub fn wake(&self) {
@@ -898,11 +907,13 @@ pub fn spawn(sources: Sources, cache_path: PathBuf, waker: Waker) -> Handle {
         Mutex::new(WorkerState {
             stop: false,
             pending: false,
+            scanned: false,
             snapshot: UsageStats::default(),
         }),
         Condvar::new(),
     ));
     let bg = shared.clone();
+    let use_cache = !cache_path.as_os_str().is_empty();
     let thread = thread::Builder::new()
         .name("usage-index".into())
         .spawn(move || {
@@ -922,9 +933,15 @@ pub fn spawn(sources: Sources, cache_path: PathBuf, waker: Waker) -> Handle {
                     }
                     guard.pending = false;
                 }
-                let idx = index.get_or_insert_with(|| Index::load(&cache_path));
+                let idx = index.get_or_insert_with(|| {
+                    if use_cache {
+                        Index::load(&cache_path)
+                    } else {
+                        Index::new()
+                    }
+                });
                 let stats = idx.scan(&sources);
-                if idx.dirty || !cache_path.exists() {
+                if use_cache && (idx.dirty || !cache_path.exists()) {
                     let _ = idx.save(&cache_path);
                 }
                 let should_wake = {
@@ -935,6 +952,7 @@ pub fn spawn(sources: Sources, cache_path: PathBuf, waker: Waker) -> Handle {
                         return;
                     }
                     guard.snapshot = stats;
+                    guard.scanned = true;
                     true
                 };
                 if should_wake {
