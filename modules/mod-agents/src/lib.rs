@@ -27,8 +27,16 @@ struct Pane {
     branch: Option<String>,
     state: String,
     since: u64,
-    git_root: Option<PathBuf>,
+    repo: Option<GitRepo>,
     ci: Option<CiStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct GitRepo {
+    root: PathBuf,
+    git_dir: PathBuf,
+    common_dir: PathBuf,
+    head_ref: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -300,6 +308,7 @@ fn start_monitor(
                 let wait = next_scan.saturating_duration_since(Instant::now());
                 match rx.recv_timeout(wait) {
                     Ok(_) if thread_stop.load(std::sync::atomic::Ordering::SeqCst) => break,
+                    Ok(Ok(event)) if matches!(event.kind, EventKind::Access(_)) => {}
                     Ok(Ok(event)) => {
                         let synthetic = event.paths.is_empty();
                         if synthetic
@@ -310,11 +319,12 @@ fn start_monitor(
                         {
                             update_from_dir(&dir, &shared, &waker);
                         }
-                        let roots = ci_event_roots(&event, &shared);
+                        reconcile_ci_watches(&mut watcher, &shared, &mut ci_watches);
+                        let roots = changed_repo_roots(&event, &shared);
                         if !roots.is_empty() {
                             refresh_ci_status(&shared, &waker, &roots);
+                            reconcile_ci_watches(&mut watcher, &shared, &mut ci_watches);
                         }
-                        reconcile_ci_watches(&mut watcher, &shared, &mut ci_watches);
                     }
                     Ok(Err(_)) => eprintln!("mod-agents: state watch failed"),
                     Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -333,20 +343,36 @@ fn start_monitor(
     })
 }
 
-fn ci_event_roots(event: &Event, shared: &Arc<Mutex<Shared>>) -> BTreeSet<PathBuf> {
+fn changed_repo_roots(event: &Event, shared: &Arc<Mutex<Shared>>) -> BTreeSet<PathBuf> {
     let roots: BTreeSet<_> = shared
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .panes
         .values()
-        .filter_map(|pane| pane.git_root.clone())
+        .filter_map(|pane| pane.repo.clone())
         .collect();
     roots
         .into_iter()
-        .filter(|root| {
-            let result = root.join("target/ci/result.json");
-            event.paths.iter().any(|path| path == &result)
+        .filter(|repo| {
+            let result = repo.root.join("target/ci/result.json");
+            let target = repo.root.join("target");
+            let ci_dir = target.join("ci");
+            let head = repo.git_dir.join("HEAD");
+            let packed_refs = repo.common_dir.join("packed-refs");
+            let refs_dir = repo.common_dir.join("refs");
+            event.paths.iter().any(|path| {
+                path == &result
+                    || path == &target
+                    || path == &ci_dir
+                    || path == &head
+                    || path == &packed_refs
+                    || repo.head_ref.as_ref().is_some_and(|reference| {
+                        path == reference
+                            || (path.starts_with(&refs_dir) && reference.starts_with(path))
+                    })
+            })
         })
+        .map(|repo| repo.root)
         .collect()
 }
 
@@ -378,32 +404,54 @@ fn reconcile_ci_watches(
     shared: &Arc<Mutex<Shared>>,
     watched: &mut BTreeSet<PathBuf>,
 ) {
-    let roots: BTreeSet<_> = shared
+    let repos: BTreeSet<_> = shared
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .panes
         .values()
-        .filter_map(|pane| pane.git_root.clone())
+        .filter_map(|pane| pane.repo.clone())
         .collect();
-    let desired: BTreeSet<_> = roots
+    let desired: BTreeSet<_> = repos
         .into_iter()
-        .map(|root| {
-            if root.join("target/ci").is_dir() {
-                root.join("target/ci")
-            } else if root.join("target").is_dir() {
-                root.join("target")
-            } else {
-                root
-            }
+        .flat_map(|repo| {
+            let mut dirs = repo_watch_dirs(&repo);
+            dirs.insert(ci_watch_dir(&repo.root));
+            dirs
         })
         .collect();
-    for dir in watched.difference(&desired) {
-        let _ = watcher.unwatch(dir);
+    for dir in watched.difference(&desired).cloned().collect::<Vec<_>>() {
+        let _ = watcher.unwatch(&dir);
+        watched.remove(&dir);
     }
-    for dir in desired.difference(watched) {
-        let _ = watcher.watch(dir, RecursiveMode::NonRecursive);
+    for dir in desired.difference(watched).cloned().collect::<Vec<_>>() {
+        if watcher.watch(&dir, RecursiveMode::NonRecursive).is_ok() {
+            watched.insert(dir);
+        }
     }
-    *watched = desired;
+}
+
+fn repo_watch_dirs(repo: &GitRepo) -> BTreeSet<PathBuf> {
+    let mut dirs = BTreeSet::from([repo.git_dir.clone(), repo.common_dir.clone()]);
+    if let Some(mut dir) = repo.head_ref.as_deref().and_then(Path::parent) {
+        while !dir.exists() && dir != repo.common_dir {
+            let Some(parent) = dir.parent() else {
+                break;
+            };
+            dir = parent;
+        }
+        dirs.insert(dir.to_path_buf());
+    }
+    dirs
+}
+
+fn ci_watch_dir(root: &Path) -> PathBuf {
+    if root.join("target/ci").is_dir() {
+        root.join("target/ci")
+    } else if root.join("target").is_dir() {
+        root.join("target")
+    } else {
+        root.to_path_buf()
+    }
 }
 
 fn refresh_ci_status(
@@ -416,33 +464,37 @@ fn refresh_ci_status(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .panes
         .clone();
+    let mut statuses = BTreeMap::new();
     let mut panes = previous.clone();
     for pane in panes.values_mut() {
-        if pane
-            .git_root
-            .as_ref()
-            .is_some_and(|root| roots.contains(root))
-        {
-            pane.ci = pane.git_root.as_deref().and_then(read_ci_status);
+        if let Some(repo) = pane.repo.as_mut().filter(|repo| roots.contains(&repo.root)) {
+            repo.head_ref = read_head_ref(&repo.git_dir, &repo.common_dir);
+            let status = statuses
+                .entry(repo.root.clone())
+                .or_insert_with(|| read_ci_status(repo));
+            pane.ci = status.clone();
         }
     }
     let mut state = shared
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if state.panes == panes {
+    let next_payload = state_payload(&panes, &state.collisions);
+    let prev_payload = state_payload(&state.panes, &state.collisions);
+    state.panes = panes;
+    if next_payload == prev_payload {
         return;
     }
-    state.panes = panes;
-    state.pending = Some(state_payload(&state.panes, &state.collisions));
+    state.pending = Some(next_payload);
     drop(state);
     waker.wake();
 }
 
-fn read_ci_status(root: &Path) -> Option<CiStatus> {
+fn read_ci_status(repo: &GitRepo) -> Option<CiStatus> {
     let value: Value =
-        serde_json::from_slice(&fs::read(root.join("target/ci/result.json")).ok()?).ok()?;
-    let head = run_git(root, &["rev-parse", "HEAD"])?;
+        serde_json::from_slice(&fs::read(repo.root.join("target/ci/result.json")).ok()?).ok()?;
+    let head = run_git(&repo.root, &["rev-parse", "HEAD"])?;
     let head = std::str::from_utf8(&head).ok()?.trim();
+    let dirty = value.get("dirty")?.as_bool()?;
     Some(CiStatus {
         ok: value.get("ok")?.as_bool()?,
         failed: match value.get("failed")? {
@@ -451,7 +503,7 @@ fn read_ci_status(root: &Path) -> Option<CiStatus> {
             _ => return None,
         },
         ts: value.get("ts")?.as_u64()?,
-        stale: value.get("sha")?.as_str()? != head,
+        stale: value.get("sha")?.as_str()? != head || dirty,
     })
 }
 
@@ -713,6 +765,7 @@ fn read_panes(
             .map(|(slot, pane)| (*slot, pane.clone()))
             .collect();
     };
+    let mut status_cache = BTreeMap::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
@@ -734,7 +787,7 @@ fn read_panes(
             .and_then(|value| parse_pane(slot, &value))
         {
             Some(pane) => {
-                let pane = with_ci(pane, previous.get(&slot));
+                let pane = with_ci(pane, previous.get(&slot), &mut status_cache);
                 panes.insert(slot, pane);
             }
             None => {
@@ -776,35 +829,64 @@ fn parse_pane(slot: u64, value: &Value) -> Option<Pane> {
         branch: text("branch"),
         state: state.into(),
         since,
-        git_root: None,
+        repo: None,
         ci: None,
     })
 }
 
-fn with_ci(mut pane: Pane, previous: Option<&Pane>) -> Pane {
+fn with_ci(
+    mut pane: Pane,
+    previous: Option<&Pane>,
+    status_cache: &mut BTreeMap<PathBuf, Option<CiStatus>>,
+) -> Pane {
     if let Some(previous) = previous.filter(|previous| pane_source_eq(&pane, previous)) {
-        pane.git_root = previous.git_root.clone();
+        pane.repo = previous.repo.clone();
         pane.ci = previous.ci.clone();
         return pane;
     }
-    pane.git_root = pane.cwd.as_deref().and_then(|cwd| {
-        let output = run_git(Path::new(cwd), &["rev-parse", "--show-toplevel"])?;
-        Some(PathBuf::from(std::str::from_utf8(&output).ok()?.trim()))
+    pane.repo = pane
+        .cwd
+        .as_deref()
+        .and_then(|cwd| resolve_git_repo(Path::new(cwd)));
+    pane.ci = pane.repo.as_ref().and_then(|repo| {
+        status_cache
+            .entry(repo.root.clone())
+            .or_insert_with(|| read_ci_status(repo))
+            .clone()
     });
-    pane.ci = pane.git_root.as_deref().and_then(read_ci_status);
     pane
 }
 
 fn pane_source_eq(left: &Pane, right: &Pane) -> bool {
-    left.agent == right.agent
-        && left.account == right.account
-        && left.model == right.model
-        && left.effort == right.effort
-        && left.context_pct == right.context_pct
-        && left.cwd == right.cwd
-        && left.branch == right.branch
-        && left.state == right.state
-        && left.since == right.since
+    left.cwd == right.cwd
+}
+
+fn resolve_git_repo(cwd: &Path) -> Option<GitRepo> {
+    let common_dir = common_dir_from_metadata(cwd)?;
+    let metadata = run_git(cwd, &["rev-parse", "--show-toplevel", "--absolute-git-dir"])?;
+    let mut lines = metadata.split(|byte| *byte == b'\n');
+    let (Some(root), Some(git_dir)) = (lines.next(), lines.next()) else {
+        return None;
+    };
+    let (Ok(root), Ok(git_dir)) = (std::str::from_utf8(root), std::str::from_utf8(git_dir)) else {
+        return None;
+    };
+    let root = fs::canonicalize(root.trim()).ok()?;
+    let git_dir = fs::canonicalize(git_dir.trim()).ok()?;
+    let head_ref = read_head_ref(&git_dir, &common_dir);
+    Some(GitRepo {
+        root,
+        git_dir,
+        common_dir,
+        head_ref,
+    })
+}
+
+fn read_head_ref(git_dir: &Path, common_dir: &Path) -> Option<PathBuf> {
+    fs::read_to_string(git_dir.join("HEAD"))
+        .ok()
+        .and_then(|head| head.trim().strip_prefix("ref: ").map(str::to_owned))
+        .map(|reference| common_dir.join(reference))
 }
 
 fn parse_layout(payload: &Value) -> HashMap<u64, PaneLocation> {
@@ -943,13 +1025,48 @@ mod tests {
             branch: None,
             state: "working".into(),
             since: 1,
-            git_root: None,
+            repo: None,
             ci: None,
         }
     }
 
     fn git(cwd: &Path, args: &[&str]) -> Vec<u8> {
         run_git(cwd, args).expect("git command should complete")
+    }
+
+    fn git_repo() -> (PathBuf, String) {
+        let root = tmp();
+        git(&root, &["init", "--quiet"]);
+        git(&root, &["config", "user.name", "Term Test"]);
+        git(
+            &root,
+            &["config", "user.email", "term-test@example.invalid"],
+        );
+        fs::write(root.join("tracked"), "test\n").unwrap();
+        git(&root, &["add", "tracked"]);
+        git(&root, &["commit", "--quiet", "-m", "initial"]);
+        let head = String::from_utf8(git(&root, &["rev-parse", "HEAD"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+        (root, head)
+    }
+
+    fn write_ci_result(root: &Path, sha: &str, dirty: bool, ok: bool, failed: Value, ts: u64) {
+        let dir = root.join("target/ci");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("result.json"),
+            json!({
+                "sha": sha,
+                "dirty": dirty,
+                "ok": ok,
+                "failed": failed,
+                "ts": ts,
+            })
+            .to_string(),
+        )
+        .unwrap();
     }
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -1020,49 +1137,30 @@ mod tests {
 
     #[test]
     fn ci_status_matches_head_marks_stale_and_is_absent_without_result() {
-        let root = tmp();
-        git(&root, &["init", "--quiet"]);
-        git(&root, &["config", "user.name", "Term Test"]);
-        git(
-            &root,
-            &["config", "user.email", "term-test@example.invalid"],
-        );
-        fs::write(root.join("tracked"), "test\n").unwrap();
-        git(&root, &["add", "tracked"]);
-        git(&root, &["commit", "--quiet", "-m", "initial"]);
-        let head = String::from_utf8(git(&root, &["rev-parse", "HEAD"]))
-            .unwrap()
-            .trim()
-            .to_owned();
-        let result_dir = root.join("target/ci");
-        fs::create_dir_all(&result_dir).unwrap();
-        let result = result_dir.join("result.json");
-        fs::write(
-            &result,
-            json!({"sha": head, "ok": true, "failed": null, "ts": 42}).to_string(),
-        )
-        .unwrap();
-
-        let mut pane = agent_pane(&root);
-        pane = with_ci(pane, None);
+        let (root, head) = git_repo();
+        write_ci_result(&root, &head, false, true, Value::Null, 42);
+        let repo = resolve_git_repo(&root).unwrap();
+        let mut pane = with_ci(agent_pane(&root), None, &mut BTreeMap::new());
         assert_eq!(
             state_payload(&BTreeMap::from([(1, pane.clone())]), &[])["panes"]["1"]["ci"],
             json!({"ok": true, "failed": null, "ts": 42})
         );
 
-        fs::write(
-            &result,
-            json!({"sha": "different", "ok": false, "failed": "test", "ts": 43}).to_string(),
-        )
-        .unwrap();
-        pane.ci = read_ci_status(&root);
+        write_ci_result(&root, "different", false, false, json!("test"), 43);
+        pane.ci = read_ci_status(&repo);
         assert_eq!(
             state_payload(&BTreeMap::from([(1, pane.clone())]), &[])["panes"]["1"]["ci"],
             json!({"ok": false, "failed": "test", "ts": 43, "stale": true})
         );
 
-        fs::remove_file(result).unwrap();
-        pane.ci = read_ci_status(&root);
+        write_ci_result(&root, &head, true, true, Value::Null, 44);
+        pane.ci = read_ci_status(&repo);
+        assert_eq!(
+            state_payload(&BTreeMap::from([(1, pane.clone())]), &[])["panes"]["1"]["ci"]["stale"],
+            true
+        );
+        fs::remove_file(root.join("target/ci/result.json")).unwrap();
+        pane.ci = read_ci_status(&repo);
         assert!(
             state_payload(&BTreeMap::from([(1, pane)]), &[])["panes"]["1"]
                 .get("ci")
@@ -1073,28 +1171,9 @@ mod tests {
 
     #[test]
     fn unchanged_ci_refresh_does_not_wake() {
-        let root = tmp();
-        git(&root, &["init", "--quiet"]);
-        git(&root, &["config", "user.name", "Term Test"]);
-        git(
-            &root,
-            &["config", "user.email", "term-test@example.invalid"],
-        );
-        fs::write(root.join("tracked"), "test\n").unwrap();
-        git(&root, &["add", "tracked"]);
-        git(&root, &["commit", "--quiet", "-m", "initial"]);
-        let head = String::from_utf8(git(&root, &["rev-parse", "HEAD"]))
-            .unwrap()
-            .trim()
-            .to_owned();
-        let result_dir = root.join("target/ci");
-        fs::create_dir_all(&result_dir).unwrap();
-        fs::write(
-            result_dir.join("result.json"),
-            json!({"sha": head, "ok": true, "failed": null, "ts": 42}).to_string(),
-        )
-        .unwrap();
-        let pane = with_ci(agent_pane(&root), None);
+        let (root, head) = git_repo();
+        write_ci_result(&root, &head, false, true, Value::Null, 42);
+        let pane = with_ci(agent_pane(&root), None, &mut BTreeMap::new());
         let shared = Arc::new(Mutex::new(Shared {
             panes: BTreeMap::from([(1, pane)]),
             ..Shared::default()
@@ -1106,6 +1185,77 @@ mod tests {
         });
         refresh_ci_status(&shared, &waker, &BTreeSet::from([root.clone()]));
         assert_eq!(wakes.load(Ordering::SeqCst), 0);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn commit_event_marks_ci_stale_without_changing_result_file() {
+        let (root, head) = git_repo();
+        write_ci_result(&root, &head, false, true, Value::Null, 42);
+        let repo = resolve_git_repo(&root).unwrap();
+        let pane = with_ci(agent_pane(&root), None, &mut BTreeMap::new());
+        let shared = Arc::new(Mutex::new(Shared {
+            panes: BTreeMap::from([(1, pane)]),
+            ..Shared::default()
+        }));
+        let result_before = fs::read(root.join("target/ci/result.json")).unwrap();
+
+        fs::write(root.join("new-file"), "next\n").unwrap();
+        git(&root, &["add", "new-file"]);
+        git(&root, &["commit", "--quiet", "-m", "second"]);
+        let reference = repo.head_ref.as_ref().unwrap();
+        let event = Event::new(EventKind::Other).add_path(reference.clone());
+        let roots = changed_repo_roots(&event, &shared);
+        assert_eq!(roots, BTreeSet::from([root.clone()]));
+
+        refresh_ci_status(&shared, &Waker::new(|| {}), &roots);
+        assert_eq!(
+            state_payload(&shared.lock().unwrap().panes, &[])["panes"]["1"]["ci"]["stale"],
+            true
+        );
+        assert_eq!(
+            fs::read(root.join("target/ci/result.json")).unwrap(),
+            result_before
+        );
+
+        git(&root, &["checkout", "--quiet", "-b", "topic/sub"]);
+        let head_event = Event::new(EventKind::Other).add_path(repo.git_dir.join("HEAD"));
+        let roots = changed_repo_roots(&head_event, &shared);
+        assert_eq!(roots, BTreeSet::from([root.clone()]));
+        refresh_ci_status(&shared, &Waker::new(|| {}), &roots);
+        let updated_ref = shared.lock().unwrap().panes[&1]
+            .repo
+            .as_ref()
+            .unwrap()
+            .head_ref
+            .clone()
+            .unwrap();
+        assert!(updated_ref.ends_with("refs/heads/topic/sub"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn first_ci_result_is_found_when_target_tree_appears_at_once() {
+        let (root, head) = git_repo();
+        let repo = resolve_git_repo(&root).unwrap();
+        let pane = with_ci(agent_pane(&root), None, &mut BTreeMap::new());
+        assert_eq!(ci_watch_dir(&root), root);
+        let shared = Arc::new(Mutex::new(Shared {
+            panes: BTreeMap::from([(1, pane)]),
+            ..Shared::default()
+        }));
+        write_ci_result(&root, &head, false, true, Value::Null, 42);
+        assert_eq!(ci_watch_dir(&root), root.join("target/ci"));
+        let event = Event::new(EventKind::Other).add_path(root.join("target"));
+        let roots = changed_repo_roots(&event, &shared);
+        assert_eq!(roots, BTreeSet::from([root.clone()]));
+
+        refresh_ci_status(&shared, &Waker::new(|| {}), &roots);
+        assert_eq!(
+            state_payload(&shared.lock().unwrap().panes, &[])["panes"]["1"]["ci"]["ts"],
+            42
+        );
+        assert!(repo_watch_dirs(&repo).contains(&repo.git_dir));
         let _ = fs::remove_dir_all(root);
     }
 
