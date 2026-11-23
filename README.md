@@ -76,7 +76,7 @@ term.key("ctrl+shift+h", "lua.saludo mundo")
 ```
 
 - API: `term.command(nombre, ayuda, fn(args))` registra `lua.<nombre>`; `term.on(evento, fn(carga))` recibe la carga JSON como tabla Lua; `term.run("cmd args")` ejecuta un comando; `term.key(acorde, "cmd")` añade un atajo (`[keys]` en `config.toml` siempre gana); `term.notify(título, cuerpo)` lanza una notificación.
-- Cada llamada a Lua corre en su propio hilo y se corta a los 50 ms; el error se registra y notifica una vez sin tumbar la terminal.
+- Cada llamada a Lua corre en su propio hilo con un límite de 50 ms y 256 MiB de memoria (que `pcall`/`xpcall`/`coroutine.resume` no pueden tragar); el error se registra y notifica una vez sin tumbar la terminal.
 
 ## Atajos por defecto
 
