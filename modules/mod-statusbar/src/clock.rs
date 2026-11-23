@@ -130,7 +130,7 @@ fn read_local_hh_mm() -> String {
             return trimmed.to_owned();
         }
     }
-    utc_hh_mm(SystemTime::now())
+    String::new()
 }
 
 fn is_hh_mm(s: &str) -> bool {
@@ -143,30 +143,23 @@ fn is_hh_mm(s: &str) -> bool {
         && b[4].is_ascii_digit()
 }
 
-fn utc_hh_mm(now: SystemTime) -> String {
-    let secs = now
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let mins = (secs / 60) % 60;
-    let hours = (secs / 3600) % 24;
-    format!("{hours:02}:{mins:02}")
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Instant;
 
     use super::*;
 
-    #[test]
-    fn utc_fallback_formats_hh_mm() {
-        let t = UNIX_EPOCH + Duration::from_secs(13 * 3600 + 7 * 60 + 42);
-        assert_eq!(utc_hh_mm(t), "13:07");
+    struct DropFlag(Arc<AtomicBool>);
+
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
     }
 
     #[test]
-    fn clock_thread_wakes_only_when_minute_changes() {
+    fn clock_thread_wakes_only_once_per_minute_change() {
         let wakes = Arc::new(AtomicUsize::new(0));
         let ticks = Arc::new(AtomicUsize::new(0));
         let wakes_clone = wakes.clone();
@@ -184,16 +177,42 @@ mod tests {
                     "12:35".to_owned()
                 }
             },
-            || Duration::from_millis(10),
+            || MIN_SLEEP,
         );
 
         assert_eq!(clock.current(), "12:34");
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while wakes.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while wakes.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
         }
-
         assert_eq!(clock.current(), "12:35");
         assert_eq!(wakes.load(Ordering::SeqCst), 1);
+
+        let ticks_at_wake = ticks.load(Ordering::SeqCst);
+        let settle_deadline = Instant::now() + Duration::from_secs(2);
+        while ticks.load(Ordering::SeqCst) < ticks_at_wake + 3 && Instant::now() < settle_deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ticks.load(Ordering::SeqCst) >= ticks_at_wake + 3);
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn drop_stops_clock_thread_promptly() {
+        let exited = Arc::new(AtomicBool::new(false));
+        let guard = DropFlag(exited.clone());
+        let clock = ClockHandle::start_with(
+            Waker::new(|| {}),
+            move || {
+                let _keep = &guard;
+                "12:34".to_owned()
+            },
+            || Duration::from_secs(60),
+        );
+
+        let started = Instant::now();
+        drop(clock);
+        assert!(exited.load(Ordering::SeqCst));
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }
