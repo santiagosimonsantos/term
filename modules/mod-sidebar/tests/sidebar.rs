@@ -565,7 +565,7 @@ fn agents_state_omits_missing_fields_truncates_long_labels_and_skips_no_op_damag
             _ => None,
         })
         .collect();
-    assert!(texts.iter().any(|t| *t == "done"));
+    assert!(texts.contains(&"done"));
     assert!(scene.prims.iter().any(|p| {
         matches!(p, Prim::Text { text, style, .. } if text == "done" && style.color == theme.color("agents.state.done"))
     }));
