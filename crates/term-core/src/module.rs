@@ -29,6 +29,10 @@ pub trait Module {
 
     /// Bus events whose name this module subscribed to.
     fn on_bus(&mut self, _ev: &BusEvent, _cx: &mut Ctx) {}
+
+    /// At startup and after each config reload, with `[modules.<name>]` (or `Null`).
+    /// Waking `cx.waker()` later sends this module an `app.sync` bus event if it subscribed to it.
+    fn start(&mut self, _config: &serde_json::Value, _cx: &mut Ctx) {}
 }
 
 /// One instance in one slot. `draw` never touches disk or network:

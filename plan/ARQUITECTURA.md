@@ -149,8 +149,9 @@ El árbol de paneles es de `term-app`; los módulos lo cambian solo con comandos
 | `agents.state` | `mod-agents` vigila `<estado>/panes/` en su hilo y publica `{"panes": {"<slot>": {…}}, "waiting": [slot, …]}` solo al cambiar (cola por `since`). |
 | Comandos de `mod-agents` | `agents.next-waiting`; `agents.reply <texto> [<slot>\|all]` (→ `shell.send`). |
 | `shell.send <slot> <texto>` | `mod-shell`: escribe en la PTY de ese panel (bracketed paste si está activo). |
-| `usage.changed` | `mod-usage` lee `usage-last.json` de cada cuenta de `[modules.usage] accounts` y publica `{"<cuenta>": {"h5": %, "d7": %}}` solo al cambiar; la barra de estado gana el segmento `usage`. |
+| `usage.changed` | `mod-usage` lee `usage-last.json` de cada cuenta de `[modules.usage] accounts = { <nombre> = "<CLAUDE_CONFIG_DIR>" }` y publica `{"<nombre>": {"h5": %, "d7": %, "level": "ok\|warn\|over"} \| null}` solo al cambiar (`null` = sin datos). Umbrales en `[modules.usage]` (`warn = 80`, `over = 95` por defecto); la barra de estado gana el segmento `usage` y solo pinta `level`. |
 | `Effect::Notify { title, body, slot }` | Cualquier módulo; `term-platform` muestra la notificación nativa y el clic ejecuta `pane.focus <slot>`. |
+| Módulos sin componente | `Module::start(config, cx)` al arrancar y tras cada recarga, con `[modules.<nombre>]`; despertar `cx.waker()` desde un hilo del módulo le manda `app.sync` por `on_bus` si se suscribió. |
 
 ## 6. Configuración y temas
 
