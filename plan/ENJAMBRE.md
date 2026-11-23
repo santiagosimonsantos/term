@@ -16,6 +16,6 @@ Se edita y commitea **antes** de lanzar y al terminar un agente. Si unas rutas a
 | Agente | Orquestador | Encargo | Rutas | Worktree | Desde |
 |---|---|---|---|---|---|
 | agy-3 | claude principal | V-1 | `crates/term-core/src/scene.rs`, `crates/term-render/`, `modules/mod-video/` | `~/dev/terminal-wt/agy-3` (`agy/v1-image-version`) | 2026-11-23 18:00 |
-| agente-mac | claude macOS | B-4 | `crates/term-pty/src/unix.rs`, `modules/mod-agents/src/` | `~/dev/terminal-wt/agente-mac` (`claude/b4-macos`) | 2026-11-23 |
+| agente-mac | claude macOS | B-4 | `crates/term-pty/src/unix.rs`, `modules/mod-agents/src/`, `modules/mod-inbox/src/` | `~/dev/terminal-wt/agente-mac` (`claude/b4-macos`) | 2026-11-23 |
 
 ## Avisos
