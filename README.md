@@ -69,6 +69,7 @@ Temas: `themes/*.toml` con tokens semánticos (`terminal.*`, `ui.*`, `agents.sta
 | Dividir a la derecha / abajo | `ctrl+shift+d` / `ctrl+shift+e` | `cmd+d` / `cmd+shift+d` |
 | Mover el foco | `ctrl+alt+flechas` | `cmd+alt+flechas` |
 | Mostrar u ocultar la barra lateral | `ctrl+shift+b` | `cmd+b` |
+| Letra más grande / más pequeña / la de la config | `ctrl+=` / `ctrl+-` / `ctrl+0` | `cmd+=` / `cmd+-` / `cmd+0` |
 
 Ratón: clic en pestañas (× cierra, + abre), en paneles de la barra lateral (enfoca), rueda para desplazar, selección para copiar.
 
@@ -126,7 +127,7 @@ Con varias terminales abiertas, `--socket <ruta>` o `TERM_SOCKET` eligen cuál (
 |---|---|
 | Pestañas | `tab.new [componente] [json]`, `tab.close`, `tab.next`, `tab.prev`, `tab.select <n>`, `tab.move <left\|right>` |
 | Paneles | `pane.split <right\|down>`, `pane.close`, `pane.focus <next\|prev\|left\|right\|up\|down\|<panel>>` |
-| Ventana y tema | `layout.toggle <zona>`, `layout.overlay <componente>`, `theme.set <nombre>`, `window.opacity <0..1>`, `app.notify <título> [texto]` |
+| Ventana y tema | `layout.toggle <zona>`, `layout.overlay <componente>`, `theme.set <nombre>`, `window.opacity <0..1>`, `font.size <n\|+n\|-n\|reset>` (6–72, no se guarda en la config), `app.notify <título> [texto]` |
 | Shell | `shell.new`, `shell.copy`, `shell.paste`, `shell.scroll <n\|top\|bottom>`, `shell.send [--submit] <panel> <texto>` |
 | Agentes | `agents.next-waiting`, `agents.reply <panel\|all> <texto>`, `agents.launch <cuenta> <repo> <rama>`, `agents.resume <cuenta> [<repo>]` |
 
@@ -145,6 +146,5 @@ Con varias terminales abiertas, `--socket <ruta>` o `TERM_SOCKET` eligen cuál (
 ## Limitaciones conocidas
 
 - Arranque ≈ 250 ms (objetivo 50 ms); `cat` de 100 MB ≈ 5 % más lento que Alacritty (`plan/BACKLOG.md`, P-1 y P-4).
-- Cambiar el tamaño de letra en caliente no ajusta los paneles ya abiertos; reinicia o espera a Z-1 (zoom con `ctrl+=` / `ctrl+-`, en curso).
 - Cambiar `[layout]` en caliente pierde las pestañas creadas después (N-2).
 - macOS: sin probar; la notificación se muestra pero el clic no vuelve a la terminal.
