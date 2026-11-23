@@ -33,6 +33,7 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 | P-2 | `termctl` rápido para poder medir el retardo (hoy `termctl list` tarda 88 ms) | codex | base `termctl list` < 5 ms en el informe del banco y fila de retardo con cifra útil | hecho (827ed80): termctl ya tardaba 2,3 ms; los 88 ms eran del banco (python3 por lectura de reloj); ahora termctl list 1,3 ms y termctl→frame 3,7 ms |
 | P-3 | Perfil release con `strip` (y `lto` si no alarga demasiado el CI) | agy | binario con todos los módulos < 15 MB en el informe (hoy 16,68 MiB sin strip) | hecho (cb6f9c2; 12,06 MiB, evidence/agy/p3-perfil.md) |
 | P-4 | `cat` de 100 MB no más lento que Alacritty (§9) | sin asignar | mediana de 3 en el banco ≤ Alacritty (2026-11-23, 819aa32: term 899 ms, Alacritty 793 ms; muestras 899/813/915 y 737/793/838) | abierto |
+| N-1 | `notify-send` queda huérfano al cerrar `term` (visto en vivo 2026-11-23): matar los pendientes al soltar el notificador | sin asignar | cerrar `term` con una notificación abierta no deja procesos `notify-send` | abierto |
 
 ## Ola 2: disposición y barras
 
