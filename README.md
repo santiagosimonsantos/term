@@ -14,7 +14,7 @@ install -m 755 target/release/term target/release/termctl ~/.local/bin/
 ```
 
 - `term`: la terminal. `termctl`: la maneja desde fuera (otra terminal, scripts, agentes).
-- Cada módulo es una feature de cargo y todos van por defecto (`mod-shell`, `tabs`, `sidebar`, `statusbar`, `agents`, `usage`, `inbox`, `video`). Sin alguno: `cargo build --release -p term-app --no-default-features --features mod-shell,tabs`.
+- Cada módulo es una feature de cargo y todos van por defecto (`mod-shell`, `tabs`, `sidebar`, `statusbar`, `agents`, `usage`, `inbox`, `video`, `script`). Sin alguno: `cargo build --release -p term-app --no-default-features --features mod-shell,tabs`.
 - Entrada en el lanzador de apps (Linux): `~/.local/share/applications/term.desktop` con `Exec=$HOME/.local/bin/term`.
 - Comprobar el código: `tools/ci.sh` (formato, clippy, tests y guardas de arquitectura).
 
@@ -61,6 +61,22 @@ enabled = false                                           # true activa cast.ope
 ```
 
 Temas: `themes/*.toml` con tokens semánticos (`terminal.*`, `ui.*`, `agents.state.*`…); un tema puede heredar de otro con `extends = "base"`.
+
+### Scripting en Lua (`init.lua`)
+
+Si existe `~/.config/term/init.lua` (o `~/Library/Application Support/term/init.lua` en macOS), el módulo `script` (Lua 5.4) lo carga al arrancar y al recargar la configuración (también al guardar `.lua`). Sin `init.lua` no hace nada en reposo.
+
+```lua
+term.command("saludo", "muestra un aviso", function(args)
+  term.notify("Hola", args[1] or "")
+  term.run("layout.toggle sidebar")
+end)
+term.on("pane.opened", function(p) term.notify("Panel", p.title or "") end)
+term.key("ctrl+shift+h", "lua.saludo mundo")
+```
+
+- API: `term.command(nombre, ayuda, fn(args))` registra `lua.<nombre>`; `term.on(evento, fn(carga))` recibe la carga JSON como tabla Lua; `term.run("cmd args")` ejecuta un comando; `term.key(acorde, "cmd")` añade un atajo (`[keys]` en `config.toml` siempre gana); `term.notify(título, cuerpo)` lanza una notificación.
+- Cada llamada a Lua corre en su propio hilo y se corta a los 50 ms; el error se registra y notifica una vez sin tumbar la terminal.
 
 ## Atajos por defecto
 
@@ -134,6 +150,7 @@ Con varias terminales abiertas, `--socket <ruta>` o `TERM_SOCKET` eligen cuál (
 | Shell | `shell.new`, `shell.copy`, `shell.paste`, `shell.scroll <n\|top\|bottom>`, `shell.send [--submit] <panel> <texto>` |
 | Agentes | `agents.next-waiting`, `agents.reply <panel\|all> <texto>`, `agents.launch <cuenta> <repo> <rama>`, `agents.resume <cuenta> [<repo>]` |
 | Grabaciones | `cast.open <fichero>` (requiere `[modules.video] enabled = true`; `space` pausa/sigue, `←`/`→` ±5 s, `+`/`-` velocidad 0,25×–4×) |
+| Lua | `lua.<nombre> [args...]` (comandos definidos con `term.command` en `init.lua`) |
 
 ## Herramientas del repo
 
