@@ -57,6 +57,7 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 - 2026-11-23: I-1 integrado (fa87d86): SIGTERM/SIGINT borran el socket (en vivo). P-3 integrado (cb6f9c2): solo strip = true, binario 12,06 MiB; panic=abort descartado (un pánico en una PTY tumbaría todas las shells). P-2: termctl tarda 2,3 ms (mediana 9, main); los 88 ms eran del banco (arranca python3 por cada lectura del reloj, 51 ms); reencargado arreglar el banco.
 - 2026-11-23: L-1 integrado (mod-tabs, c850a99) → ola 2 cerrada en Linux: pestañas, divisiones, barra lateral, barra de estado; evidence/claude/ola2-completa.png. Los fallos visuales (título activo invisible, × pegada, clic que cerraba) solo salieron en la captura en vivo, no en tests. macOS sin probar.
 - 2026-11-23: A-5 integrado (notificaciones, 07c3b2e, agy con Claude Sonnet). term-core: Effect::Notify, Module::start + app.sync para módulos sin componente. pane.focus <slot> ahora cambia de pestaña.
+- 2026-11-23 13:37: agotada la bolsa Claude de agy (3 revisiones con Sonnet; vuelve en ~4 h 44 min, sobre las 18:20). A-4 integrado (dbee1f8). Seguimos con Gemini en agy.
 
 ### Cierre de la sesión 2026-11-22 (para retomar)
 - **Hecho**: ola 0 salvo B-4; ola 1 salvo T-9 (`grep` en `BACKLOG.md`: 15/40). `main` en verde (`tools/ci.sh`).

@@ -25,6 +25,8 @@ fn modules() -> Vec<Box<dyn Module>> {
         Box::new(mod_statusbar::StatusbarModule),
         #[cfg(feature = "agents")]
         Box::new(mod_agents::AgentsModule::default()),
+        #[cfg(feature = "usage")]
+        Box::new(mod_usage::UsageModule::default()),
     ]
 }
 
