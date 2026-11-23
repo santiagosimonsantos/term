@@ -11,7 +11,6 @@ use term_core::{BusEvent, Command, Ctx, Module, ModuleRegistry};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pane {
-    slot: u64,
     agent: Option<String>,
     account: Option<String>,
     model: Option<String>,
@@ -20,12 +19,11 @@ struct Pane {
     cwd: Option<String>,
     branch: Option<String>,
     state: String,
-    since: String,
+    since: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct PaneLocation {
-    focused: bool,
     shell: bool,
 }
 
@@ -79,14 +77,9 @@ impl Module for AgentsModule {
         None
     }
 
-    fn start(&mut self, config: &Value, cx: &mut Ctx) {
+    fn start(&mut self, _config: &Value, cx: &mut Ctx) {
         self.monitor.take();
-        let dir = config
-            .get("state_dir")
-            .and_then(Value::as_str)
-            .map(|dir| PathBuf::from(dir).join("panes"))
-            .or_else(panes_dir);
-        if let Some(dir) = dir {
+        if let Some(dir) = panes_dir() {
             self.monitor = start_monitor(dir, self.shared.clone(), cx.waker());
         } else {
             eprintln!("mod-agents: TERM_SOCKET is unset");
@@ -161,55 +154,41 @@ impl AgentsModule {
     }
 
     fn reply(&self, args: &[String], cx: &mut Ctx) -> Result<(), String> {
-        if args.is_empty() {
-            return Err("usage: agents.reply <text> [<slot>|all]".into());
+        if args.len() < 2 {
+            return Err("usage: agents.reply <slot|all> <text>".into());
         }
         let shared = self
             .shared
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let target = args.last().and_then(|last| {
-            if last == "all" {
-                Some(ReplyTarget::All)
-            } else {
-                last.parse::<u64>().ok().map(ReplyTarget::Slot)
-            }
-        });
-        let text_end = if target.is_some() {
-            args.len() - 1
-        } else {
-            args.len()
+        let target = match args[0].as_str() {
+            "all" => ReplyTarget::All,
+            slot => ReplyTarget::Slot(
+                slot.parse::<u64>()
+                    .map_err(|_| "expected pane slot or all")?,
+            ),
         };
-        if text_end == 0 {
-            return Err("agents.reply needs text".into());
-        }
-        let text = args[..text_end].join(" ");
+        let text = args[1..].join(" ");
         let slots: Vec<u64> = match target {
-            Some(ReplyTarget::All) => shared
-                .locations
+            ReplyTarget::All => shared
+                .panes
                 .iter()
-                .filter_map(|(slot, loc)| loc.shell.then_some(*slot))
+                .filter_map(|(slot, pane)| {
+                    (pane.state == "waiting"
+                        && shared.locations.get(slot).is_some_and(|loc| loc.shell))
+                    .then_some(*slot)
+                })
                 .collect(),
-            Some(ReplyTarget::Slot(slot)) => {
+            ReplyTarget::Slot(slot) => {
                 if !shared.locations.get(&slot).is_some_and(|loc| loc.shell) {
                     return Err(format!("no shell pane {slot}"));
                 }
                 vec![slot]
             }
-            None => {
-                let focused = shared
-                    .locations
-                    .iter()
-                    .find_map(|(slot, loc)| (loc.focused && loc.shell).then_some(*slot))
-                    .ok_or_else(|| "no focused shell pane".to_owned())?;
-                vec![focused]
-            }
         };
         if slots.is_empty() {
             return Err("no shell panes".into());
         }
-        let mut slots = slots;
-        slots.sort_unstable();
         for slot in slots {
             cx.run(Command::new(
                 "shell.send",
@@ -314,7 +293,6 @@ fn read_panes(
             .map(|(slot, pane)| (*slot, pane.clone()))
             .collect();
     };
-    let mut seen = BTreeSet::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
@@ -330,7 +308,6 @@ fn read_panes(
         if !allowed.contains(&slot) {
             continue;
         }
-        seen.insert(slot);
         match fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -347,14 +324,6 @@ fn read_panes(
             }
         }
     }
-    for (slot, pane) in previous {
-        if allowed.contains(slot) && !seen.contains(slot) && !panes.contains_key(slot) {
-            let file = dir.join(format!("{slot}.json"));
-            if file.exists() {
-                panes.insert(*slot, pane.clone());
-            }
-        }
-    }
     panes
 }
 
@@ -366,22 +335,26 @@ fn parse_pane(slot: u64, value: &Value) -> Option<Pane> {
     if !["working", "waiting", "error", "done"].contains(&state) {
         return None;
     }
-    let since = value.get("since")?.as_str()?;
+    let since = value.get("since")?.as_u64()?;
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+    let context_pct = value
+        .get("context_pct")
+        .filter(|value| {
+            value
+                .as_f64()
+                .is_some_and(|n| n.is_finite() && (0.0..=100.0).contains(&n))
+        })
+        .cloned();
     Some(Pane {
-        slot,
         agent: text("agent"),
         account: text("account"),
         model: text("model"),
         effort: text("effort"),
-        context_pct: value
-            .get("context_pct")
-            .filter(|value| value.is_number())
-            .cloned(),
+        context_pct,
         cwd: text("cwd"),
         branch: text("branch"),
         state: state.into(),
-        since: since.into(),
+        since,
     })
 }
 
@@ -401,14 +374,9 @@ fn parse_layout(payload: &Value) -> HashMap<u64, PaneLocation> {
             ) else {
                 continue;
             };
-            let focused = pane
-                .get("focused")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
             locations.insert(
                 slot,
                 PaneLocation {
-                    focused,
                     shell: kind == "shell",
                 },
             );
@@ -419,11 +387,14 @@ fn parse_layout(payload: &Value) -> HashMap<u64, PaneLocation> {
 
 fn ordered_waiting(panes: &BTreeMap<u64, Pane>) -> Vec<u64> {
     let mut waiting: Vec<_> = panes
-        .values()
-        .filter(|pane| pane.state == "waiting")
+        .iter()
+        .filter(|(_, pane)| pane.state == "waiting")
+        .map(|(slot, pane)| (*slot, pane))
         .collect();
-    waiting.sort_by(|a, b| a.since.cmp(&b.since).then(a.slot.cmp(&b.slot)));
-    waiting.into_iter().map(|pane| pane.slot).collect()
+    waiting.sort_by(|(slot_a, pane_a), (slot_b, pane_b)| {
+        pane_a.since.cmp(&pane_b.since).then(slot_a.cmp(slot_b))
+    });
+    waiting.into_iter().map(|(slot, _)| slot).collect()
 }
 
 fn state_payload(panes: &BTreeMap<u64, Pane>) -> Value {
@@ -431,7 +402,6 @@ fn state_payload(panes: &BTreeMap<u64, Pane>) -> Value {
         .iter()
         .map(|(slot, pane)| {
             let mut value = Map::new();
-            value.insert("pane".into(), json!(pane.slot));
             add_optional(&mut value, "agent", &pane.agent);
             add_optional(&mut value, "account", &pane.account);
             add_optional(&mut value, "model", &pane.model);
@@ -478,7 +448,7 @@ mod tests {
         path
     }
 
-    fn write_pane(dir: &Path, slot: u64, state: &str, since: &str) {
+    fn write_pane(dir: &Path, slot: u64, state: &str, since: u64) {
         fs::write(
             dir.join(format!("{slot}.json")),
             json!({
@@ -498,6 +468,8 @@ mod tests {
         .unwrap();
     }
 
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
     fn layout() -> Value {
         json!({
             "tabs": [
@@ -515,26 +487,37 @@ mod tests {
     #[test]
     fn reads_contract_state_filters_dead_slots_and_ignores_invalid_json() {
         let dir = tmp();
-        write_pane(&dir, 1, "waiting", "2026-11-23T10:00:00Z");
+        write_pane(&dir, 1, "waiting", 1_700_000_000);
         fs::write(dir.join("2.json"), "{").unwrap();
-        write_pane(&dir, 9, "waiting", "2026-11-23T09:00:00Z");
+        write_pane(&dir, 9, "waiting", 1_699_999_000);
         let panes = read_panes(&dir, &BTreeSet::from([1, 2]), &BTreeMap::new());
         let payload = state_payload(&panes);
         assert_eq!(payload["waiting"], json!([1]));
         assert_eq!(payload["panes"]["1"]["agent"], "claude");
         assert_eq!(payload["panes"]["1"]["context_pct"], 42.5);
+        assert_eq!(payload["panes"]["1"]["since"], 1_700_000_000_u64);
+        assert!(payload["panes"]["1"].get("pane").is_none());
         assert!(payload["panes"].get("2").is_none());
         assert!(payload["panes"].get("9").is_none());
         let retained = read_panes(&dir, &BTreeSet::from([1, 2]), &panes);
         assert_eq!(retained[&1], panes[&1]);
         assert!(!retained.contains_key(&2));
+        assert!(
+            parse_pane(
+                1,
+                &json!({"pane": 1, "state": "waiting", "since": 1, "context_pct": 101})
+            )
+            .unwrap()
+            .context_pct
+            .is_none()
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn identical_scan_does_not_wake_or_replace_state() {
         let dir = tmp();
-        write_pane(&dir, 1, "working", "2026-11-23T10:00:00Z");
+        write_pane(&dir, 1, "working", 1_700_000_000);
         let shared = Arc::new(Mutex::new(Shared {
             locations: parse_layout(&layout()),
             ..Shared::default()
@@ -556,15 +539,18 @@ mod tests {
         let root = tmp();
         let dir = root.join("panes");
         fs::create_dir_all(&dir).unwrap();
-        write_pane(&dir, 1, "waiting", "2026-11-23T10:00:00Z");
+        write_pane(&dir, 1, "waiting", 1_700_000_000);
         let (wake_tx, wake_rx) = mpsc::channel();
         let waker = Waker::new(move || {
             let _ = wake_tx.send(());
         });
         let mut module = AgentsModule::default();
-        let config = json!({ "state_dir": root });
-        module.start(&config, &mut Ctx::new(None, false, waker.clone()));
-        module.start(&config, &mut Ctx::new(None, false, waker.clone()));
+        let _env = ENV_LOCK.lock().unwrap();
+        let old_socket = std::env::var_os("TERM_SOCKET");
+        let socket = root.join("term-test.sock");
+        unsafe { std::env::set_var("TERM_SOCKET", &socket) };
+        module.start(&Value::Null, &mut Ctx::new(None, false, waker.clone()));
+        module.start(&Value::Null, &mut Ctx::new(None, false, waker.clone()));
         module.on_bus(
             &BusEvent {
                 name: "layout.changed".into(),
@@ -589,7 +575,7 @@ mod tests {
         assert_eq!(event.name, "agents.state");
         assert_eq!(event.payload["waiting"], json!([1]));
 
-        write_pane(&dir, 1, "working", "2026-11-23T10:01:00Z");
+        write_pane(&dir, 1, "working", 1_700_000_060);
         wake_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         let mut sync = Ctx::new(None, false, Waker::new(|| {}));
         module.on_bus(
@@ -616,16 +602,20 @@ mod tests {
         );
         assert!(idle.take_effects().is_empty());
         drop(module);
+        match old_socket {
+            Some(path) => unsafe { std::env::set_var("TERM_SOCKET", path) },
+            None => unsafe { std::env::remove_var("TERM_SOCKET") },
+        }
         let _ = fs::remove_dir_all(root);
     }
 
     #[test]
-    fn waiting_queue_sorts_by_since_and_emits_tab_and_focus_commands() {
+    fn next_waiting_focuses_oldest_panel_by_unix_seconds() {
         let module = AgentsModule::default();
         {
             let mut shared = module.shared.lock().unwrap();
             shared.locations = parse_layout(&layout());
-            for (slot, since) in [(2, "2026-11-23T10:00:00Z"), (3, "2026-11-23T09:00:00Z")] {
+            for (slot, since) in [(2, 100), (3, 20)] {
                 shared.panes.insert(
                     slot,
                     parse_pane(
@@ -646,9 +636,19 @@ mod tests {
     }
 
     #[test]
-    fn reply_targets_focused_specific_and_all_shells() {
+    fn reply_targets_specific_and_only_waiting_shells_for_all() {
         let module = AgentsModule::default();
-        module.shared.lock().unwrap().locations = parse_layout(&layout());
+        {
+            let mut shared = module.shared.lock().unwrap();
+            shared.locations = parse_layout(&layout());
+            for (slot, state) in [(1, "waiting"), (2, "working"), (3, "waiting")] {
+                shared.panes.insert(
+                    slot,
+                    parse_pane(slot, &json!({"pane": slot, "state": state, "since": slot}))
+                        .unwrap(),
+                );
+            }
+        }
         let run_reply = |module: &AgentsModule, args: &[&str]| {
             let mut cx = Ctx::new(Some(SlotId(1)), true, Waker::new(|| {}));
             module
@@ -660,33 +660,29 @@ mod tests {
             cx.take_effects()
         };
         assert_eq!(
-            run_reply(&module, &["hello", "there"]),
+            run_reply(&module, &["1", "hello", "there"]),
             vec![Effect::Run(Command::new(
                 "shell.send",
                 vec!["--submit".into(), "1".into(), "hello there".into()]
             ))]
         );
         assert_eq!(
-            run_reply(&module, &["yes", "3"]),
+            run_reply(&module, &["3", "yes", "2"]),
             vec![Effect::Run(Command::new(
                 "shell.send",
-                vec!["--submit".into(), "3".into(), "yes".into()]
+                vec!["--submit".into(), "3".into(), "yes 2".into()]
             ))]
         );
         assert_eq!(
-            run_reply(&module, &["run", "all"]),
+            run_reply(&module, &["all", "run", "123"]),
             vec![
                 Effect::Run(Command::new(
                     "shell.send",
-                    vec!["--submit".into(), "1".into(), "run".into()],
+                    vec!["--submit".into(), "1".into(), "run 123".into()],
                 )),
                 Effect::Run(Command::new(
                     "shell.send",
-                    vec!["--submit".into(), "2".into(), "run".into()],
-                )),
-                Effect::Run(Command::new(
-                    "shell.send",
-                    vec!["--submit".into(), "3".into(), "run".into()],
+                    vec!["--submit".into(), "3".into(), "run 123".into()],
                 )),
             ]
         );
