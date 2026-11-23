@@ -631,6 +631,7 @@ fn start_monitor(
                 eprintln!("mod-agents: cannot create state directory");
                 return;
             }
+            let dir = fs::canonicalize(&dir).unwrap_or(dir);
             let mut watcher = match notify::recommended_watcher(move |result| {
                 let _ = notify_tx.send(result);
             }) {
@@ -1344,7 +1345,7 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
-        path
+        fs::canonicalize(path).unwrap()
     }
 
     fn write_pane(dir: &Path, slot: u64, state: &str, since: u64) {
