@@ -1,3 +1,4 @@
+pub mod panel;
 pub mod stats;
 
 use std::collections::{BTreeMap, HashSet};
@@ -229,20 +230,42 @@ impl Module for UsageModule {
     }
 
     fn register(&mut self, reg: &mut ModuleRegistry<'_>) {
+        reg.component("usage-panel");
+        reg.command("usage.open", "open the usage dashboard overlay");
         reg.subscribe("app.sync");
+        reg.subscribe("font.changed");
+        term_widgets::register_tokens(reg);
+        reg.token("provider.anthropic", Some("ui.accent"));
+        reg.token("provider.openai", Some("usage.ok"));
+        reg.token("provider.google", Some("ui.accent"));
+        reg.token("usage.ok", Some("ui.accent"));
+        reg.token("usage.warn", Some("ui.accent"));
+        reg.token("usage.over", Some("ui.accent"));
     }
 
-    fn create(
-        &mut self,
-        _kind: &str,
-        _config: &Value,
-        _cx: &mut Ctx,
-    ) -> Option<Box<dyn Component>> {
-        None
+    fn create(&mut self, kind: &str, config: &Value, _cx: &mut Ctx) -> Option<Box<dyn Component>> {
+        if kind != "usage-panel" {
+            return None;
+        }
+        Some(Box::new(panel::UsagePanel::with_synthetic(
+            panel::metrics_from_config(config),
+        )))
     }
 
-    fn command(&mut self, cmd: &Command, _cx: &mut Ctx) -> Result<(), String> {
-        Err(format!("unknown usage command: {}", cmd.name))
+    fn command(&mut self, cmd: &Command, cx: &mut Ctx) -> Result<(), String> {
+        match cmd.name.as_str() {
+            "usage.open" => {
+                if !cmd.args.is_empty() {
+                    return Err("usage.open takes no arguments".into());
+                }
+                cx.run(Command {
+                    name: "layout.overlay".into(),
+                    args: vec!["usage-panel".into()],
+                });
+                Ok(())
+            }
+            _ => Err(format!("unknown usage command: {}", cmd.name)),
+        }
     }
 
     fn on_bus(&mut self, ev: &BusEvent, cx: &mut Ctx) {
@@ -672,5 +695,32 @@ mod tests {
         drop(module);
         assert_eq!(Arc::strong_count(&token) - 1, 0);
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn registers_usage_panel_and_usage_open_dispatches_overlay() {
+        let mut module = UsageModule::default();
+        let mut reg = Registry::default();
+        module.register(&mut reg.for_module(0, "usage"));
+        assert_eq!(reg.component_owner("usage-panel"), Some(0));
+        assert_eq!(reg.command_owner("usage.open"), Some(0));
+
+        let mut cx = Ctx::new(None, false, Waker::new(|| {}));
+        assert!(module.create("usage-panel", &json!({}), &mut cx).is_some());
+        assert!(module.create("unknown", &json!({}), &mut cx).is_none());
+
+        let cmd = Command::parse("usage.open").unwrap();
+        module.command(&cmd, &mut cx).unwrap();
+        let effects = cx.take_effects();
+        assert_eq!(
+            effects,
+            vec![Effect::Run(Command {
+                name: "layout.overlay".into(),
+                args: vec!["usage-panel".into()],
+            })]
+        );
+
+        let bad = Command::parse("usage.open extra").unwrap();
+        assert!(module.command(&bad, &mut cx).is_err());
     }
 }
