@@ -568,6 +568,7 @@ fn tab_new_merges_instance_config_without_changing_module_defaults() {
     let dir = std::env::temp_dir().join(format!("term-app-tab-env-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
+    let dir = fs::canonicalize(&dir).unwrap();
     let output = dir.join("child.txt");
     let script = format!(
         "printf '%s|%s' \"$PWD\" \"${{X-unset}}\" > '{}'; sleep 0.1",

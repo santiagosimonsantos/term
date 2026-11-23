@@ -152,7 +152,11 @@ mod tests {
         wait_until("click", || wakes.load(Ordering::SeqCst) == 1);
         assert_eq!(notifier.take_clicks(), [SlotId(7)]);
         let recorded = std::fs::read_to_string(format!("{}.args", program.display())).unwrap();
-        assert_eq!(recorded.lines().collect::<Vec<_>>(), args("click", "hello"));
+        let expected = args("click", "hello").join("\n");
+        assert_eq!(
+            recorded.lines().collect::<Vec<_>>(),
+            expected.lines().collect::<Vec<_>>()
+        );
 
         notifier.notify("quiet", "hello", Some(SlotId(8))).unwrap();
         notifier.notify("click", "no slot", None).unwrap();

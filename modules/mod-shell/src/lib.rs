@@ -1392,7 +1392,7 @@ mod tests {
             .lock()
             .unwrap()[0]
             .clone();
-        assert!(contents.contains(path.to_str().unwrap()));
+        assert!(contents.replace('\n', "").contains(path.to_str().unwrap()));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "large message");
         drop(shell);
         assert!(!path.exists());
