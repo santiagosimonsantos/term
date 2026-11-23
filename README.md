@@ -151,4 +151,5 @@ Con varias terminales abiertas, `--socket <ruta>` o `TERM_SOCKET` eligen cuál (
 
 - Arranque ≈ 250 ms (objetivo 50 ms); `cat` de 100 MB ≈ 5 % más lento que Alacritty (`plan/BACKLOG.md`, P-1 y P-4).
 - Cambiar `[layout]` en caliente pierde las pestañas creadas después (N-2).
+- Vídeo (`video.open`): cada fotograma ocupa una textura nueva en la GPU y se guardan hasta 120; en un panel grande puede usar cientos de MB de memoria de vídeo (V-1).
 - macOS: sin probar; la notificación se muestra pero el clic no vuelve a la terminal.
