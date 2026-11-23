@@ -58,6 +58,7 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 - 2026-11-23: L-1 integrado (mod-tabs, c850a99) → ola 2 cerrada en Linux: pestañas, divisiones, barra lateral, barra de estado; evidence/claude/ola2-completa.png. Los fallos visuales (título activo invisible, × pegada, clic que cerraba) solo salieron en la captura en vivo, no en tests. macOS sin probar.
 - 2026-11-23: A-5 integrado (notificaciones, 07c3b2e, agy con Claude Sonnet). term-core: Effect::Notify, Module::start + app.sync para módulos sin componente. pane.focus <slot> ahora cambia de pestaña.
 - 2026-11-23 13:37: agotada la bolsa Claude de agy (3 revisiones con Sonnet; vuelve en ~4 h 44 min, sobre las 18:20). A-4 integrado (dbee1f8). Seguimos con Gemini en agy.
+- 2026-11-23: A-1 integrado (hooks para Claude Code, codex y agy; tools/hooks/). Latencia fuera del sandbox n=200: media 13,6 ms, p95 21,1, máx 26 (aceptado: criterio sobre la media). A-2 integrado (mod-agents).
 
 ### Cierre de la sesión 2026-11-22 (para retomar)
 - **Hecho**: ola 0 salvo B-4; ola 1 salvo T-9 (`grep` en `BACKLOG.md`: 15/40). `main` en verde (`tools/ci.sh`).

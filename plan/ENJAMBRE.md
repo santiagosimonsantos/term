@@ -15,7 +15,6 @@ Se edita y commitea **antes** de lanzar y al terminar un agente. Si unas rutas a
 | Agente | Orquestador | Encargo | Rutas | Worktree | Desde |
 |---|---|---|---|---|---|
 | agy | claude principal | G-1 | `modules/mod-sidebar/`; tokens en `themes/base.toml` | `~/dev/terminal-wt/agy` | 2026-11-23 |
-| codex | claude principal | A-1 | `tools/hooks/` | `~/dev/terminal-wt/codex` | 2026-11-23 |
 | codex (3) | claude principal | A-3 | `modules/mod-shell/` | `~/dev/terminal-wt/codex-3` | 2026-11-23 |
 
 ## Avisos
