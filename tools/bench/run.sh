@@ -1,0 +1,358 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$ROOT"
+
+if [[ ${1:-} == --help ]]; then
+    printf 'Uso: tools/bench/run.sh [--dry-run]\n'
+    exit 0
+fi
+
+if [[ ${1:-} == --dry-run ]]; then
+    printf 'dry-run: compilar term y termctl con todos los features\n'
+    printf 'dry-run: abrir term con tools/gui.sh y TERM_DEBUG=1\n'
+    printf 'dry-run: medir primer frame, RSS, CPU idle y termctl→frame\n'
+    printf 'dry-run: comparar cat de 100 MB con Alacritty si está instalado\n'
+    printf 'dry-run: escribir evidence/codex/bench/<fecha>-<so>.md\n'
+    exit 0
+fi
+
+if [[ $# -ne 0 ]]; then
+    printf 'Uso: tools/bench/run.sh [--dry-run]\n' >&2
+    exit 2
+fi
+
+for required in cargo python3 ps; do
+    command -v "$required" >/dev/null || {
+        printf 'Falta el comando requerido: %s\n' "$required" >&2
+        exit 1
+    }
+done
+
+if command -v timeout >/dev/null; then
+    TIMEOUT=timeout
+elif command -v gtimeout >/dev/null; then
+    TIMEOUT=gtimeout
+else
+    printf 'Falta timeout (en macOS: brew install coreutils)\n' >&2
+    exit 1
+fi
+
+case $(uname -s) in
+    Linux) OS=linux ;;
+    Darwin) OS=macos ;;
+    *) printf 'SO no soportado: %s\n' "$(uname -s)" >&2; exit 1 ;;
+esac
+
+DATE=$(date +%F)
+SHA=$(git rev-parse HEAD)
+TERM_BIN=$ROOT/target/release/term
+TERMCTL_BIN=$ROOT/target/release/termctl
+IDLE_SECONDS=${IDLE_SECONDS:-10}
+WARMUP_SECONDS=${WARMUP_SECONDS:-3}
+FRAME_TIMEOUT=${FRAME_TIMEOUT:-45}
+GUI_TIMEOUT=${GUI_TIMEOUT:-150}
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/term-bench.XXXXXX")
+HOME=$TMP/home
+XDG_CONFIG_HOME=$TMP/config
+XDG_STATE_HOME=$TMP/state
+export HOME XDG_CONFIG_HOME XDG_STATE_HOME SHELL=/bin/sh
+mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"
+chmod 700 "$HOME" "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"
+
+TERM_TIMEOUT_PID=
+TERM_PID=
+ALACRITTY_TIMEOUT_PID=
+
+stop_term() {
+    if [[ -n ${TERM_PID:-} ]] && kill -0 "$TERM_PID" 2>/dev/null; then
+        kill -TERM "$TERM_PID" 2>/dev/null || true
+        for _ in {1..50}; do
+            kill -0 "$TERM_PID" 2>/dev/null || break
+            sleep 0.1
+        done
+        kill -KILL "$TERM_PID" 2>/dev/null || true
+    elif [[ -n ${TERM_TIMEOUT_PID:-} ]]; then
+        kill -TERM "$TERM_TIMEOUT_PID" 2>/dev/null || true
+    fi
+    if [[ -n ${TERM_TIMEOUT_PID:-} ]]; then
+        wait "$TERM_TIMEOUT_PID" 2>/dev/null || true
+    fi
+    TERM_PID=
+    TERM_TIMEOUT_PID=
+}
+
+cleanup() {
+    stop_term
+    if [[ -n ${ALACRITTY_TIMEOUT_PID:-} ]]; then
+        kill -TERM "$ALACRITTY_TIMEOUT_PID" 2>/dev/null || true
+        wait "$ALACRITTY_TIMEOUT_PID" 2>/dev/null || true
+    fi
+    rm -rf "$TMP"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+write_shell_config() {
+    mkdir -p "$XDG_CONFIG_HOME/term"
+    cat > "$XDG_CONFIG_HOME/term/config.toml" <<'TOML'
+[layout]
+center = "tabs(shell)"
+TOML
+}
+
+write_cat_config() {
+    mkdir -p "$XDG_CONFIG_HOME/term"
+    python3 - "$XDG_CONFIG_HOME/term/config.toml" "$command" <<'PY'
+import json
+import sys
+
+path, command = sys.argv[1:]
+with open(path, "w", encoding="utf-8") as output:
+    output.write('[layout]\ncenter = "tabs(shell)"\n\n[modules.shell]\n')
+    output.write('program = "/bin/sh"\n')
+    output.write('args = ' + json.dumps(["-c", 'exec /bin/sh "$BENCH_SCRIPT"']) + '\n')
+PY
+}
+
+wait_file() {
+    local path=$1 seconds=$2 owner=${3:-} deadline=$((SECONDS + seconds))
+    while ((SECONDS < deadline)); do
+        [[ -s $path ]] && return 0
+        if [[ -n $owner ]] && ! kill -0 "$owner" 2>/dev/null; then
+            return 1
+        fi
+        sleep 0.1
+    done
+    return 1
+}
+
+frame_count() {
+    awk '/frame [0-9]+ at / { n++ } END { print n+0 }' "$1"
+}
+
+wait_first_frame() {
+    local log=$1 owner=$2 deadline=$((SECONDS + FRAME_TIMEOUT))
+    while ((SECONDS < deadline)); do
+        grep -q 'frame 1 at ' "$log" && return 0
+        kill -0 "$owner" 2>/dev/null || return 1
+        sleep 0.1
+    done
+    return 1
+}
+
+wait_next_frame() {
+    local log=$1 previous=$2 deadline=$((SECONDS + 5))
+    while ((SECONDS < deadline)); do
+        (( $(frame_count "$log") > previous )) && return 0
+        sleep 0.01
+    done
+    return 1
+}
+
+launch_term() {
+    local log=$1 pidfile=$2
+    : > "$log"
+    rm -f "$pidfile"
+    BENCH_BIN=$TERM_BIN BENCH_PIDFILE=$pidfile TERM_DEBUG=1 \
+        "$TIMEOUT" -k 5 "$GUI_TIMEOUT" "$ROOT/tools/gui.sh" \
+        /bin/sh -c 'echo "$$" > "$BENCH_PIDFILE"; exec "$BENCH_BIN"' \
+        > "$log" 2>&1 &
+    TERM_TIMEOUT_PID=$!
+    if ! wait_file "$pidfile" 20 "$TERM_TIMEOUT_PID"; then
+        printf 'term no arrancó; log: %s\n' "$log" >&2
+        return 1
+    fi
+    TERM_PID=$(cat "$pidfile")
+    if ! wait_first_frame "$log" "$TERM_PID"; then
+        printf 'term no dibujó el primer frame; log: %s\n' "$log" >&2
+        return 1
+    fi
+}
+
+monotonic_ns() {
+    python3 -c 'import time; print(time.monotonic_ns())'
+}
+
+cpu_seconds() {
+    python3 - "$1" <<'PY'
+import os
+import subprocess
+import sys
+
+pid = sys.argv[1]
+if sys.platform.startswith("linux"):
+    raw = open(f"/proc/{pid}/stat", encoding="ascii").read()
+    fields = raw[raw.rfind(")") + 1:].split()
+    ticks = int(fields[11]) + int(fields[12])
+    seconds = ticks / os.sysconf("SC_CLK_TCK")
+else:
+    raw = subprocess.check_output(["ps", "-o", "time=", "-p", pid], text=True).strip()
+    days = 0
+    if "-" in raw:
+        day, raw = raw.split("-", 1)
+        days = int(day)
+    parts = raw.split(":")
+    if len(parts) == 3:
+        hours, minutes, secs = parts
+    else:
+        hours, minutes, secs = "0", parts[0], parts[1]
+    seconds = days * 86400 + int(hours) * 3600 + int(minutes) * 60 + float(secs)
+print(f"{seconds:.9f}")
+PY
+}
+
+stat_bytes() {
+    if [[ $OS == macos ]]; then
+        stat -f%z "$1"
+    else
+        stat -c%s "$1"
+    fi
+}
+
+printf 'Compilando release con todos los features…\n'
+"$TIMEOUT" -k 5 240 cargo build -p term-app -p termctl --release --all-features
+[[ -x $TERM_BIN && -x $TERMCTL_BIN ]] || {
+    printf 'No se encontraron los binarios esperados en target/release\n' >&2
+    exit 1
+}
+
+write_shell_config
+START_LOG=$TMP/start.log
+PID_FILE=$TMP/term.pid
+launch_term "$START_LOG" "$PID_FILE"
+FIRST_FRAME_S=$(sed -n 's/.*frame 1 at \([0-9.][0-9.]*\)s.*/\1/p' "$START_LOG" | head -n 1)
+FIRST_FRAME_MS=$(python3 -c 'import sys; print(f"{float(sys.argv[1])*1000:.3f}")' "$FIRST_FRAME_S")
+sleep "$WARMUP_SECONDS"
+RSS_KB=$(ps -o rss= -p "$TERM_PID" | tr -d ' ')
+RSS_MIB=$(python3 -c 'import sys; print(f"{int(sys.argv[1])/1024:.2f}")' "$RSS_KB")
+FRAMES_BEFORE=$(frame_count "$START_LOG")
+CPU_BEFORE=$(cpu_seconds "$TERM_PID")
+CPU_START_NS=$(monotonic_ns)
+sleep "$IDLE_SECONDS"
+CPU_END_NS=$(monotonic_ns)
+CPU_AFTER=$(cpu_seconds "$TERM_PID")
+FRAMES_AFTER=$(frame_count "$START_LOG")
+CPU_IDLE=$(python3 -c 'import sys; d=float(sys.argv[1])-float(sys.argv[2]); t=(int(sys.argv[3])-int(sys.argv[4]))/1e9; print(f"{100*d/t:.3f}")' "$CPU_AFTER" "$CPU_BEFORE" "$CPU_END_NS" "$CPU_START_NS")
+
+LATENCY_SAMPLES=()
+LATENCY_NOTE=
+for opacity in 0.91 0.92 0.93 0.94 0.95; do
+    previous=$(frame_count "$START_LOG")
+    began=$(monotonic_ns)
+    if ! "$TERMCTL_BIN" run window.opacity "$opacity" >/dev/null 2>&1; then
+        LATENCY_NOTE='termctl no pudo conectar con la instancia'
+        break
+    fi
+    if ! wait_next_frame "$START_LOG" "$previous"; then
+        LATENCY_NOTE='no apareció un frame después del comando'
+        break
+    fi
+    ended=$(monotonic_ns)
+    LATENCY_SAMPLES+=("$((ended - began))")
+done
+if [[ ${#LATENCY_SAMPLES[@]} -gt 0 ]]; then
+    LATENCY_MS=$(printf '%s\n' "${LATENCY_SAMPLES[@]}" | python3 -c 'import statistics,sys; print(f"{statistics.median(map(int,sys.stdin)) / 1e6:.3f}")')
+    LATENCY_RESULT="IPC→frame proxy: mediana ${LATENCY_MS} ms (${#LATENCY_SAMPLES[@]} muestras)"
+    [[ -z $LATENCY_NOTE ]] || LATENCY_RESULT+="; ${LATENCY_NOTE}"
+else
+    LATENCY_RESULT="sin medir; ${LATENCY_NOTE:-sin muestras}"
+fi
+stop_term
+
+CAT_BYTES=100000000
+CAT_FILE=$TMP/cat-100mb.txt
+python3 - "$CAT_FILE" <<'PY'
+import sys
+
+block = b"x" * 1_000_000
+with open(sys.argv[1], "wb") as output:
+    for _ in range(100):
+        output.write(block)
+PY
+CAT_SCRIPT=$TMP/cat-bench.sh
+cat > "$CAT_SCRIPT" <<'SH'
+#!/bin/sh
+python3 -c 'import time; print(time.monotonic_ns())' > "$BENCH_START"
+cat "$BENCH_DATA"
+python3 -c 'import time; print(time.monotonic_ns())' > "$BENCH_END"
+printf '\n__TERM_BENCH_DONE__\n'
+SH
+chmod 700 "$CAT_SCRIPT"
+export BENCH_DATA=$CAT_FILE BENCH_SCRIPT=$CAT_SCRIPT
+BENCH_START=$TMP/term-cat.start BENCH_END=$TMP/term-cat.end
+export BENCH_START BENCH_END
+write_cat_config
+CAT_TERM_MS=sin\ medir
+if launch_term "$TMP/term-cat.log" "$TMP/term-cat.pid" \
+    && wait_file "$BENCH_END" 120 "$TERM_TIMEOUT_PID"; then
+    CAT_TERM_MS=$(python3 -c 'import sys; print(f"{(int(open(sys.argv[2]).read())-int(open(sys.argv[1]).read()))/1e6:.3f}")' "$BENCH_START" "$BENCH_END")
+else
+    CAT_TERM_MS='sin medir (term no terminó cat)'
+fi
+stop_term
+
+ALACRITTY_MS='sin medir (Alacritty no instalado)'
+if command -v alacritty >/dev/null; then
+    BENCH_START=$TMP/alacritty-cat.start BENCH_END=$TMP/alacritty-cat.end
+    export BENCH_START BENCH_END
+    ALACRITTY_LOG=$TMP/alacritty-cat.log
+    : > "$ALACRITTY_LOG"
+    "$TIMEOUT" -k 5 120 "$ROOT/tools/gui.sh" alacritty -e /bin/sh "$CAT_SCRIPT" \
+        > "$ALACRITTY_LOG" 2>&1 &
+    ALACRITTY_TIMEOUT_PID=$!
+    if wait_file "$BENCH_END" 110 "$ALACRITTY_TIMEOUT_PID"; then
+        ALACRITTY_MS=$(python3 -c 'import sys; print(f"{(int(open(sys.argv[2]).read())-int(open(sys.argv[1]).read()))/1e6:.3f}")' "$BENCH_START" "$BENCH_END")
+        wait "$ALACRITTY_TIMEOUT_PID" 2>/dev/null || true
+        ALACRITTY_TIMEOUT_PID=
+    else
+        ALACRITTY_MS='sin medir (Alacritty no terminó cat)'
+        kill -TERM "$ALACRITTY_TIMEOUT_PID" 2>/dev/null || true
+        wait "$ALACRITTY_TIMEOUT_PID" 2>/dev/null || true
+        ALACRITTY_TIMEOUT_PID=
+    fi
+fi
+
+if [[ $CAT_TERM_MS != sin\ medir* && $ALACRITTY_MS != sin\ medir* ]]; then
+    CAT_RESULT="term ${CAT_TERM_MS} ms; Alacritty ${ALACRITTY_MS} ms"
+else
+    CAT_RESULT="term ${CAT_TERM_MS} ms; Alacritty ${ALACRITTY_MS}"
+fi
+BIN_BYTES=$(stat_bytes "$TERM_BIN")
+BIN_MIB=$(python3 -c 'import sys; print(f"{int(sys.argv[1])/1048576:.2f}")' "$BIN_BYTES")
+
+MACHINE=$(uname -srm)
+if [[ $OS == linux ]] && [[ -r /proc/cpuinfo ]]; then
+    CPU_MODEL=$(awk -F: '/model name/ {gsub(/^ +/, "", $2); print $2; exit}' /proc/cpuinfo)
+elif [[ $OS == macos ]]; then
+    CPU_MODEL=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || uname -m)
+else
+    CPU_MODEL=$(uname -m)
+fi
+MACHINE="$MACHINE; $CPU_MODEL"
+REPORT_DIR=$ROOT/evidence/codex/bench
+REPORT=$REPORT_DIR/$DATE-$OS.md
+mkdir -p "$REPORT_DIR"
+cat > "$REPORT" <<EOF
+# Bench de T-9 — $DATE ($OS)
+
+SHA medido: $SHA  
+Máquina: $MACHINE  
+Comando de ejecución: tools/bench/run.sh  
+Configuración y estado: directorios temporales XDG; panel central shell. Ventanas abiertas únicamente con tools/gui.sh.
+
+| Medida | Objetivo | Resultado | Comando / método | SHA | Máquina |
+|---|---:|---|---|---|---|
+| Arranque hasta primer fotograma | < 50 ms | ${FIRST_FRAME_MS} ms | TERM_DEBUG=1; tiempo desde inicio del proceso hasta el log posterior a render_frame | $SHA | $MACHINE |
+| CPU en reposo | 0 % | ${CPU_IDLE} %; frames ${FRAMES_BEFORE}→${FRAMES_AFTER} durante ${IDLE_SECONDS} s | CPU del proceso durante intervalo tras ${WARMUP_SECONDS} s de calentamiento; ps /proc | $SHA | $MACHINE |
+| Memoria con un panel | < 60 MB | ${RSS_MIB} MiB RSS | ps -o rss tras primer frame y calentamiento | $SHA | $MACHINE |
+| Retardo tecla→píxel | < 10 ms | ${LATENCY_RESULT} | termctl run window.opacity; reloj hasta el siguiente frame. Proxy de despacho→render, no inyección de tecla física | $SHA | $MACHINE |
+| cat de 100 MB | no más lento que Alacritty | ${CAT_RESULT} | cat de ${CAT_BYTES} bytes ASCII por PTY; tiempo de escritura/completado medido con CLOCK_MONOTONIC dentro del hijo | $SHA | $MACHINE |
+| Binario con todos los módulos | < 15 MB | ${BIN_MIB} MiB (${BIN_BYTES} bytes) | cargo build -p term-app -p termctl --release --all-features; stat target/release/term | $SHA | $MACHINE |
+
+La fila de latencia no mide una tecla física: no hay API de inyección de teclado en termctl y el banco no envía pulsaciones a ventanas. El proxy IPC→frame incluye el despacho del comando y el render del fotograma. En macOS, repetir el mismo comando; se guarda como `$DATE-macos.md`.
+EOF
+
+printf 'Informe: %s\n' "${REPORT#$ROOT/}"
