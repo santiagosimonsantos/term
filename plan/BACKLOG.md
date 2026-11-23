@@ -60,7 +60,7 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 | F-9 | Aviso de colisión | dos paneles editan la misma ruta → aviso | abierto |
 | F-10 | `resume` entre cuentas | buscar sesiones y reanudar con la cuenta correcta | abierto |
 | F-11 | Restauración selectiva | restaurar solo paneles con agente vivo | en pausa (usuario, 2026-11-23) |
-| F-12 | Notificación nativa con contexto | «<agente> terminó / CI rojo»; clic → panel | abierto · tanda 3a: agy-2 (A-5) |
+| F-12 | Notificación nativa con contexto | «<agente> terminó / CI rojo»; clic → panel | hecho en Linux (07c3b2e; notify-send, clic → panel). macOS: se muestra pero el clic no vuelve (osascript; UNUserNotificationCenter exige app firmada). En vivo: sin probar (pendiente de permiso del usuario) |
 | F-13 | Pegado grande a fichero | pegados largos → fichero temporal y se manda la ruta | abierto · tanda 3a: codex-3 (A-3) |
 | F-14 | CI por panel | estado de CI de la rama del panel | abierto |
 

@@ -236,6 +236,11 @@ impl WindowContext<'_> {
         self.gpu.window.set_blur(blur);
     }
 
+    pub fn focus_window(&self) {
+        self.gpu.window.set_minimized(false);
+        self.gpu.window.focus_window();
+    }
+
     pub fn set_ime_cursor_area(&self, pos: Point, size: Size) {
         self.gpu.window.set_ime_cursor_area(
             LogicalPosition::new(pos.x, pos.y),
