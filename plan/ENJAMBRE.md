@@ -14,6 +14,5 @@ Se edita y commitea **antes** de lanzar y al terminar un agente. Si unas rutas a
 
 | Agente | Orquestador | Encargo | Rutas | Worktree | Desde |
 |---|---|---|---|---|---|
-| agy (2) | claude principal | G-2 | `modules/mod-inbox/`, segmento `inbox` en `modules/mod-statusbar/`; enganche en `crates/term-app` | `~/dev/terminal-wt/agy-2` | 2026-11-23 |
 
 ## Avisos

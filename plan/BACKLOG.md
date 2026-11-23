@@ -54,7 +54,7 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 | F-3 | Saltar al panel que te necesita | cola de paneles esperando; una tecla va al siguiente | hecho (2329572; agents.next-waiting en mod-agents) |
 | F-4 | Respuestas rápidas | tecla/menú manda «sigue», «dale», «para»… a un panel o a todos los que esperan | hecho (A-2 agents.reply 2329572 + A-3 shell.send --submit e0dfacd; texto filtrado de ESC/C0/C1 en bracketed paste) |
 | F-5 | Lanzador único | `nuevo <cuenta> <repo> <rama>`: worktree + panel con nombre + agente con su config; color por cuenta | abierto |
-| F-6 | Buzón en la barra | no leídos por destinatario (`orq-msg`, `./bus`); panel para leer | abierto |
+| F-6 | Buzón en la barra | no leídos por destinatario (`orq-msg`, `./bus`); panel para leer | hecho (G-2 mod-inbox 8b6324a; segmento ✉ por agente con cursor raíz; evidence/claude/g2-inbox.png) |
 | F-7 | Registro de enjambre derivado | tabla agente / rutas / worktree desde paneles vivos; borrador para `ENJAMBRE.md` | abierto |
 | F-8 | Recolector de worktrees | estado (mezclado, prunable, sin agente, sucio); borrado en lote solo con confirmación | abierto |
 | F-9 | Aviso de colisión | dos paneles editan la misma ruta → aviso | hecho (G-3, mod-agents: git status por repo cada 3 s con ≥2 paneles; collisions en agents.state + Notify) |
