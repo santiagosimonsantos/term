@@ -1143,6 +1143,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mod-statusbar"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "term-core",
+ "term-widgets",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2299,6 +2308,7 @@ version = "0.0.0"
 dependencies = [
  "mod-shell",
  "mod-sidebar",
+ "mod-statusbar",
  "serde_json",
  "term-config",
  "term-core",
@@ -2332,6 +2342,7 @@ version = "0.0.0"
 dependencies = [
  "libc",
  "serde_json",
+ "signal-hook",
  "term-core",
 ]
 
