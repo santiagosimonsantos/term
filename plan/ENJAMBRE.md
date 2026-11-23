@@ -14,5 +14,7 @@ Se edita y commitea **antes** de lanzar y al terminar un agente. Si unas rutas a
 
 | Agente | Orquestador | Encargo | Rutas | Worktree | Desde |
 |---|---|---|---|---|---|
+| codex | claude principal | L-1 | `modules/mod-tabs/`; enganche `tabs` en `crates/term-app/{Cargo.toml,src/main.rs}`; tokens `tabs.*` en `themes/base.toml` | `~/dev/terminal-wt/codex` | 2026-11-23 |
+| agy | claude principal | L-3 | `modules/mod-sidebar/`; enganche `sidebar` en `crates/term-app/{Cargo.toml,src/main.rs}`; tokens `sidebar.*` en `themes/base.toml` | `~/dev/terminal-wt/agy` | 2026-11-23 |
 
 ## Avisos
