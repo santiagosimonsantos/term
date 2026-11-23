@@ -57,7 +57,7 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 | F-5 | Lanzador único | `nuevo <cuenta> <repo> <rama>`: worktree + panel con nombre + agente con su config; color por cuenta | en curso · tanda 3c: C-4 (codex-3, tras C-0) |
 | F-6 | Buzón en la barra | no leídos por destinatario (`orq-msg`, `./bus`); panel para leer | hecho (G-2 mod-inbox 8b6324a; segmento ✉ por agente con cursor raíz; evidence/claude/g2-inbox.png) |
 | F-7 | Registro de enjambre derivado | tabla agente / rutas / worktree desde paneles vivos; borrador para `ENJAMBRE.md` | hecho (C-1 tools/enjambre.sh, 4a210fa) |
-| F-8 | Recolector de worktrees | estado (mezclado, prunable, sin agente, sucio); borrado en lote solo con confirmación | en curso · tanda 3c: C-2 (agy) |
+| F-8 | Recolector de worktrees | estado (mezclado, prunable, sin agente, sucio); borrado en lote solo con confirmación | hecho (C-2 tools/worktrees.sh, 42cfac1; --prune solo con «si», recomprueba antes de borrar, aborta si no puede leer los paneles) |
 | F-9 | Aviso de colisión | dos paneles editan la misma ruta → aviso | hecho (G-3, mod-agents: git status por repo cada 3 s con ≥2 paneles; collisions en agents.state + Notify) |
 | F-10 | `resume` entre cuentas | buscar sesiones y reanudar con la cuenta correcta | en curso · tanda 3c: C-4 (codex-3, tras C-0) |
 | F-11 | Restauración selectiva | restaurar solo paneles con agente vivo | en pausa (usuario, 2026-11-23) |
