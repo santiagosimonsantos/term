@@ -17,13 +17,15 @@ write_result() {
     status=$?
     trap - EXIT
     sha=$(git rev-parse HEAD 2>/dev/null)
+    dirty=false
+    [ -z "$(git status --porcelain --untracked-files=normal 2>/dev/null)" ] || dirty=true
     ts=$(date +%s)
     ok=false
     [ "$status" -eq 0 ] && ok=true
     failed_json=null
     [ -z "$failed_step" ] || failed_json="\"$failed_step\""
     tmp="$O/result.json.tmp.$$"
-    if [ -n "$sha" ] && printf '{"sha":"%s","ok":%s,"failed":%s,"ts":%s}\n' "$sha" "$ok" "$failed_json" "$ts" > "$tmp"; then
+    if [ -n "$sha" ] && printf '{"sha":"%s","dirty":%s,"ok":%s,"failed":%s,"ts":%s}\n' "$sha" "$dirty" "$ok" "$failed_json" "$ts" > "$tmp"; then
         mv -f "$tmp" "$O/result.json"
     else
         rm -f "$tmp"
