@@ -575,7 +575,17 @@ impl App {
                     }
                     value => {
                         let id = SlotId(parse_index(value)? as u64);
-                        panes.contains(&id).then_some(id)
+                        let tab = (0..self.tab_count())
+                            .find(|t| {
+                                self.tab_node(*t)
+                                    .is_some_and(|n| pane_slots(n).contains(&id))
+                            })
+                            .ok_or_else(|| format!("no pane {value}"))?;
+                        self.select_tab(tab)?;
+                        if let Some(f) = self.tab_focus.get_mut(tab) {
+                            *f = Some(id);
+                        }
+                        Some(id)
                     }
                 }
                 .ok_or_else(|| format!("no pane in direction {:?}", cmd.args[0]))?;

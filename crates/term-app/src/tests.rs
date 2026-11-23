@@ -858,3 +858,19 @@ fn modules_without_components_start_with_config_and_sync_when_woken() {
     app.sync_woken_components();
     assert_eq!(seen.borrow().0.len(), 2);
 }
+
+#[test]
+fn focusing_a_pane_by_slot_switches_to_its_tab() {
+    let (mut app, _) = app_with(with_sidebar(), &[]);
+    app.run(Command::parse("pane.split right").unwrap())
+        .unwrap();
+    let target = app.focus.unwrap();
+    app.run(Command::parse("tab.new").unwrap()).unwrap();
+    assert_eq!(app.active_tab(), Some(1));
+
+    app.run(Command::parse(&format!("pane.focus {}", target.0)).unwrap())
+        .unwrap();
+    assert_eq!(app.active_tab(), Some(0));
+    assert_eq!(app.focus, Some(target));
+    assert!(app.run(Command::parse("pane.focus 999").unwrap()).is_err());
+}
