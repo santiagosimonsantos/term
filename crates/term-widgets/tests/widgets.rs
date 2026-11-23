@@ -55,10 +55,12 @@ fn assert_scene_within(scene: &Scene, area: Rect, allow_text_oversize: bool, met
                 assert!(to.y >= area.y - eps && to.y <= area.y + area.h + eps);
             }
             Prim::Text { pos, text, style } => {
+                let scale = style.size / metrics.font_size();
+                let th = metrics.cell_height * scale;
                 assert!(pos.x >= area.x - eps && pos.x <= area.x + area.w + eps);
-                assert!(pos.y >= area.y - eps && pos.y <= area.y + area.h + eps);
+                assert!(pos.y >= area.y - eps && pos.y + th <= area.y + area.h + eps);
                 if !allow_text_oversize {
-                    let cw = metrics.cell_width * (style.size / metrics.font_size());
+                    let cw = metrics.cell_width * scale;
                     let tw = text.chars().count() as f32 * cw;
                     assert!(
                         pos.x + tw <= area.x + area.w + eps,
@@ -171,6 +173,45 @@ fn big_number_truncates_and_respects_theme() {
         &s_full.prims[0],
         Prim::Text { style, .. } if style.color == theme.color("ui.accent")
     ));
+
+    let mut s_short = Scene::default();
+    draw_big_number(
+        &mut s_short,
+        Rect::new(0.0, 0.0, 110.0, m.cell_height - 1.0),
+        &theme,
+        m,
+        &stat,
+    );
+    assert!(s_short.prims.is_empty());
+}
+
+#[test]
+fn sparkline_handles_extreme_and_non_finite_values() {
+    let m = TextMetrics::new(8.0, 16.0);
+    let area = Rect::new(4.0, 8.0, 120.0, 44.0);
+    let spark = Sparkline {
+        values: &[f32::NAN, -f32::MAX, 0.0, f32::INFINITY, f32::MAX],
+    };
+
+    let mut scene = Scene::default();
+    draw_sparkline(&mut scene, area, &populated_theme(), &spark);
+    assert_scene_within(&scene, area, false, m);
+    let lines: Vec<(f32, f32)> = scene
+        .prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Line { from, to, .. } => Some((from.y, to.y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines.len(), 2);
+    for &(y0, y1) in &lines {
+        assert!(y0.is_finite() && y1.is_finite());
+    }
+    let plot = area.inset(2.0);
+    assert!((lines[0].0 - (plot.y + plot.h)).abs() < 0.01);
+    assert!((lines[0].1 - (plot.y + plot.h * 0.5)).abs() < 0.01);
+    assert!((lines[1].1 - plot.y).abs() < 0.01);
 }
 
 #[test]

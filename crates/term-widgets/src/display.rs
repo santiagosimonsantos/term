@@ -69,14 +69,16 @@ pub fn draw_big_number(
     metrics: TextMetrics,
     stat: &BigNumber<'_>,
 ) {
-    if area.w <= 0.0 || area.h <= 0.0 {
+    if area.w <= 0.0 || area.h < metrics.cell_height {
         return;
     }
     let has_sub = stat.label.is_some() || stat.delta.is_some();
     let sub_h = if has_sub { metrics.cell_height } else { 0.0 };
     let val_space = (area.h - sub_h).max(metrics.cell_height);
     let big_size = (val_space * 0.72).clamp(metrics.font_size(), 42.0);
-    let big_cell_w = metrics.cell_width * (big_size / metrics.font_size());
+    let scale = big_size / metrics.font_size();
+    let big_h = metrics.cell_height * scale;
+    let big_cell_w = metrics.cell_width * scale;
     let val_color = theme.color(if stat.accent {
         "widget.stat.accent"
     } else {
@@ -91,7 +93,7 @@ pub fn draw_big_number(
         text_style(big_size, Weight::Bold, val_color),
     );
 
-    if !has_sub || area.h < big_size + metrics.cell_height {
+    if !has_sub || area.h < big_h + metrics.cell_height {
         return;
     }
 

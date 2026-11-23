@@ -33,16 +33,22 @@ pub fn draw_sparkline(scene: &mut Scene, area: Rect, theme: &Theme, spark: &Spar
     if plot.w <= 0.0 || plot.h <= 0.0 {
         return;
     }
-    let min = finite.iter().copied().fold(f32::INFINITY, f32::min);
-    let max = finite.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let min = finite
+        .iter()
+        .copied()
+        .fold(f64::INFINITY, |a, b| a.min(f64::from(b)));
+    let max = finite
+        .iter()
+        .copied()
+        .fold(f64::NEG_INFINITY, |a, b| a.max(f64::from(b)));
     let span = max - min;
     let color = theme.color("widget.sparkline.line");
 
     let y_for = |v: f32| {
-        let norm = if span <= f32::EPSILON {
+        let norm = if span <= 0.0 {
             0.5
         } else {
-            (v - min) / span
+            ((f64::from(v) - min) / span).clamp(0.0, 1.0) as f32
         };
         plot.y + plot.h - norm * plot.h
     };
