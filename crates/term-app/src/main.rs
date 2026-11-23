@@ -19,6 +19,8 @@ fn modules() -> Vec<Box<dyn Module>> {
         Box::new(mod_shell::ShellModule::default()),
         #[cfg(feature = "sidebar")]
         Box::new(mod_sidebar::SidebarModule),
+        #[cfg(feature = "statusbar")]
+        Box::new(mod_statusbar::StatusbarModule),
     ]
 }
 
