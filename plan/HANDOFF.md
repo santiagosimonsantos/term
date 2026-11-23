@@ -46,6 +46,7 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 - 2026-11-22: T-8 integrado: term arranca con y sin mod-shell, 0 fotogramas en reposo, termctl en vivo, vim/htop/more en evidence/claude/ (less no instalado). Abiertos R-2 (texto espaciado) y R-3 (tamaño inicial de la PTY).
 - 2026-11-22: R-2 integrado: la fuente pedida no existía y cosmic-text caía en FreeSans; ahora se resuelve a una monoespaciada.
 - 2026-11-22: R-3 integrado (la PTY nace en el primer draw). Medido en Hyprland: el primer draw llega antes del mosaico (stty size 84x103 al arrancar, 84x419 a los 2 s; SIGWINCH llega). Programas que ignoran SIGWINCH (more) ven el tamaño inicial.
+- 2026-11-23: T-9 integrado (c023508). Linux (23a86f7, Core Ultra 7 265K): arranque 180 ms desde main (resolución 10 ms; otra pasada 190 ms, la primera 450 ms en frío), CPU reposo 0 %, RSS 404 MiB / anónima 34,4 MiB, cat 100 MB 853 ms (Alacritty no instalado), binario 16,68 MiB sin strip; latencia sin medir de verdad: `termctl` solo ya tarda 88 ms. macOS pendiente del usuario.
 
 ### Cierre de la sesión 2026-11-22 (para retomar)
 - **Hecho**: ola 0 salvo B-4; ola 1 salvo T-9 (`grep` en `BACKLOG.md`: 15/40). `main` en verde (`tools/ci.sh`).
