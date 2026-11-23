@@ -8,9 +8,9 @@ use std::time::Instant;
 
 use app::{App, log};
 use term_config::FontConfig;
-use term_core::{Effect, Event, Module, Size, Waker};
+use term_core::{Command, Effect, Event, Module, Size, Waker};
 use term_ipc::{Request, Server};
-use term_platform::{Clipboard, Decorations, PlatformApp, WindowContext, WindowOptions};
+use term_platform::{Clipboard, Decorations, Notifier, PlatformApp, WindowContext, WindowOptions};
 use term_render::{Fonts, Renderer};
 
 fn modules() -> Vec<Box<dyn Module>> {
@@ -32,6 +32,7 @@ struct Gui {
     app: App,
     renderer: Option<Renderer>,
     clipboard: Option<Clipboard>,
+    notifier: Notifier,
     requests: Receiver<Request>,
     config_dirty: Arc<AtomicBool>,
     wake_slot: Arc<OnceLock<Waker>>,
@@ -68,6 +69,12 @@ impl Gui {
     }
 
     fn platform_effect(&mut self, e: Effect) {
+        if let Effect::Notify { title, body, slot } = &e {
+            if let Err(err) = self.notifier.notify(title, body, *slot) {
+                log(&err);
+            }
+            return;
+        }
         let Some(cb) = self.clipboard.as_mut() else {
             return;
         };
@@ -129,6 +136,13 @@ impl PlatformApp for Gui {
             }
         }
         self.app.serve(&self.requests);
+        for slot in self.notifier.take_clicks() {
+            let focus = Command::new("pane.focus", vec![slot.0.to_string()]);
+            if let Err(err) = self.app.run(focus) {
+                log(&err);
+            }
+            ctx.focus_window();
+        }
         self.app.sync_woken_components();
         self.settle(ctx);
     }
@@ -229,6 +243,7 @@ fn main() -> ExitCode {
         app,
         renderer: None,
         clipboard: None,
+        notifier: Notifier::new(waker.clone()),
         requests,
         config_dirty,
         wake_slot,

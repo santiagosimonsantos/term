@@ -12,7 +12,11 @@ use term_core::{
 };
 use term_ipc::Request;
 
-const APP_COMMANDS: [(&str, &str); 13] = [
+const APP_COMMANDS: [(&str, &str); 14] = [
+    (
+        "app.notify",
+        "show a native notification: app.notify <title> [text...]",
+    ),
     ("layout.toggle", "show or hide a zone: layout.toggle <zone>"),
     (
         "layout.overlay",
@@ -381,6 +385,14 @@ impl App {
             .map(String::as_str)
             .ok_or_else(|| format!("{} needs an argument", cmd.name))?;
         match cmd.name.as_str() {
+            "app.notify" => {
+                self.outbox.push(Effect::Notify {
+                    title: arg.to_owned(),
+                    body: cmd.args[1..].join(" "),
+                    slot: self.focus,
+                });
+                return Ok(());
+            }
             "layout.toggle" => {
                 self.layout
                     .toggle(arg)
@@ -563,7 +575,17 @@ impl App {
                     }
                     value => {
                         let id = SlotId(parse_index(value)? as u64);
-                        panes.contains(&id).then_some(id)
+                        let tab = (0..self.tab_count())
+                            .find(|t| {
+                                self.tab_node(*t)
+                                    .is_some_and(|n| pane_slots(n).contains(&id))
+                            })
+                            .ok_or_else(|| format!("no pane {value}"))?;
+                        self.select_tab(tab)?;
+                        if let Some(f) = self.tab_focus.get_mut(tab) {
+                            *f = Some(id);
+                        }
+                        Some(id)
                     }
                 }
                 .ok_or_else(|| format!("no pane in direction {:?}", cmd.args[0]))?;

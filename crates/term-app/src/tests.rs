@@ -214,6 +214,21 @@ fn default_key_runs_module_command_and_effects_reach_outbox() {
 }
 
 #[test]
+fn app_notify_queues_a_notification_for_the_focused_pane() {
+    let (mut app, _) = app_with(with_sidebar(), &[]);
+    assert!(app.run(Command::parse("app.notify").unwrap()).is_err());
+    app.run(Command::parse("app.notify hello big world").unwrap())
+        .unwrap();
+    let out = app.take_outbox();
+    assert_eq!(out.len(), 1);
+    let Effect::Notify { title, body, slot } = &out[0] else {
+        panic!("expected a notification");
+    };
+    assert_eq!((title.as_str(), body.as_str()), ("hello", "big world"));
+    assert!(slot.is_some());
+}
+
+#[test]
 fn builtin_commands_validate_arguments() {
     let (mut app, _) = app_with(with_sidebar(), &[]);
     assert!(
@@ -842,4 +857,20 @@ fn modules_without_components_start_with_config_and_sync_when_woken() {
     assert_eq!(seen.borrow().0.last().unwrap(), "app.sync");
     app.sync_woken_components();
     assert_eq!(seen.borrow().0.len(), 2);
+}
+
+#[test]
+fn focusing_a_pane_by_slot_switches_to_its_tab() {
+    let (mut app, _) = app_with(with_sidebar(), &[]);
+    app.run(Command::parse("pane.split right").unwrap())
+        .unwrap();
+    let target = app.focus.unwrap();
+    app.run(Command::parse("tab.new").unwrap()).unwrap();
+    assert_eq!(app.active_tab(), Some(1));
+
+    app.run(Command::parse(&format!("pane.focus {}", target.0)).unwrap())
+        .unwrap();
+    assert_eq!(app.active_tab(), Some(0));
+    assert_eq!(app.focus, Some(target));
+    assert!(app.run(Command::parse("pane.focus 999").unwrap()).is_err());
 }
