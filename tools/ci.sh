@@ -12,8 +12,27 @@ T0=$(date +%s)
 fail=0
 summary=""
 failed=""
+failed_step=""
+write_result() {
+    status=$?
+    trap - EXIT
+    sha=$(git rev-parse HEAD 2>/dev/null)
+    ts=$(date +%s)
+    ok=false
+    [ "$status" -eq 0 ] && ok=true
+    failed_json=null
+    [ -z "$failed_step" ] || failed_json="\"$failed_step\""
+    tmp="$O/result.json.tmp.$$"
+    if [ -n "$sha" ] && printf '{"sha":"%s","ok":%s,"failed":%s,"ts":%s}\n' "$sha" "$ok" "$failed_json" "$ts" > "$tmp"; then
+        mv -f "$tmp" "$O/result.json"
+    else
+        rm -f "$tmp"
+    fi
+    exit "$status"
+}
+trap write_result EXIT
 step() { summary="$summary$(printf '%-8s %-6s %4ss  %s' "$1" "$2" "$3" "$4")
-"; [ "$2" = ok ] || { fail=1; failed="$failed $1"; }; }
+"; [ "$2" = ok ] || { fail=1; failed="$failed $1"; [ -n "$failed_step" ] || failed_step="$1"; }; }
 
 [ -f Cargo.toml ] || { echo "ci: no Cargo.toml yet (B-2)"; exit 2; }
 
