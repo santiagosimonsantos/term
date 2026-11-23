@@ -23,6 +23,7 @@ rules = {
     "term-ipc": {"term-core"},
     "mod-*": {"term-core", "term-widgets"},
     "mod-shell": {"term-core", "term-widgets", "term-pty", "term-vt"},
+    "mod-video": {"term-core", "term-widgets", "term-vt"},
 }
 forbidden = {"mod-*": {"winit", "wgpu"}}
 app_only = {"mod-*": "term-app"}

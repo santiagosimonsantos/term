@@ -68,7 +68,7 @@ modules/
 
 ```
 term-app ──> todos
-mod-*    ──> term-core, term-widgets (+ sus librerías propias: mod-shell -> term-pty, term-vt)
+mod-*    ──> term-core, term-widgets (+ sus librerías propias: mod-shell -> term-pty, term-vt; mod-video -> term-vt)
 term-widgets, term-render, term-platform, term-config, term-ipc ──> term-core
 term-core ──> nada nuestro
 ```
@@ -170,6 +170,21 @@ El árbol de paneles es de `term-app`; los módulos lo cambian solo con comandos
 | `font.size <n\|+n\|-n\|reset>` | Comando de `term-app`: fija el tamaño, lo sube o baja, o vuelve al de `config.toml`. Límites 6–72. No escribe en `config.toml`. |
 | Atajos por defecto | `term_platform::default_keys()`: `ctrl+=`/`ctrl+-`/`ctrl+0` en Linux, `cmd+=`/`cmd+-`/`cmd+0` en macOS → `font.size +1`, `-1`, `reset`. |
 | `font.changed` | Tras cambiar el tamaño (comando o recarga de config) `term-app` recalcula la celda, actualiza el render y publica `{"cell_width", "cell_height"}`; `mod-shell` lo escucha y redimensiona sus PTY (SIGWINCH) con la celda nueva. |
+
+### Ola 4: panel de uso, grabaciones, vídeo y Lua (aprobado 2026-11-23)
+
+| Pieza | Contrato |
+|---|---|
+| `usage.open` | `mod-usage` registra el componente `usage-panel`; `usage.open` = `layout.overlay usage-panel` (`esc` lo cierra). Vale también como pestaña (`tab.new usage-panel`) o zona. |
+| `UsageStats` | `modules/mod-usage/src/stats.rs` (fijado por claude): filas por hora local × agente × modelo con entrada, caché, salida (`None` = sin fuente), turnos, tareas (sesiones que empiezan) y segundos de agente (huecos > 5 min no cuentan). El índice las produce; el panel solo las agrega. |
+| Fuentes | Claude Code: `<CLAUDE_CONFIG_DIR>/projects/**/*.jsonl`, `message.usage`, sin duplicar `message.id`, por cuenta de `[modules.usage] accounts`. codex: `~/.codex/sessions/**/*.jsonl`, evento `token_count` (`total_token_usage` acumulado → diferencia). agy: tiempo y tareas desde `~/.gemini/antigravity-cli/conversations/`; tokens «—» hasta que se confirme una fuente sin dependencia nueva (decisión 2026-11-23: sin `rusqlite` por ahora). |
+| Índice | Hilo propio, lectura incremental por desplazamiento de fichero, caché en `<estado>/usage-index.json`. Solo trabaja con el panel abierto o al cambiar ficheros: 0 % CPU en reposo, sin coste en el arranque. |
+| Panel | Como `assets/HXqFtqPXgAAf9KE.jpeg`: 4 tarjetas con minigráfica y % frente al periodo anterior; tokens por día (entrada arriba, salida abajo); mapa día × hora; modelos con barra por proveedor; agentes (clic filtra). Filtros 7/30/90/Todo con clic, `1`–`4` y `←`/`→`. Colores por tokens (`chart.input`, `chart.output`, `provider.*`). |
+| `mod-video` | Módulo nuevo con dos componentes: `cast` y `video`. `[modules.video] enabled = false` por defecto. |
+| `cast.open <f>` | Pestaña con la grabación `.cast` v2/v3: eventos `o` a `term-vt` con su reloj, `r` redimensiona. `space` pausa, `←`/`→` ±5 s (saltar = reconstruir a toda velocidad), `+`/`-` velocidad 0,25×–4×. En pausa, 0 fotogramas. Solo reproduce; grabar queda fuera. |
+| `video.open [--overlay] <f>` | `ffmpeg -ss <t> -i f -vf scale=W:H,fps=N -f rawvideo -pix_fmt rgba -` en proceso aparte (duración y fps por `ffprobe`); fotogramas como `Prim::Image`. `space`, `.` (un fotograma en pausa), `,`/`←`/`→` relanzan con `-ss`, velocidad 0,25×–4× saltando fotogramas. En pausa no se lee la tubería. Sin audio. Sin `ffmpeg`, el panel lo dice. |
+| `mod-script` | `mlua` (Lua 5.4 vendido) con `~/.config/term/init.lua`, recargado al cambiar. API: `term.command(nombre, ayuda, fn(args))` → comando `lua.<nombre>`; `term.on(evento, fn(carga))`; `term.run("cmd args")`; `term.key(acorde, "cmd")`; `term.notify(título, cuerpo)`. Librería estándar completa. Cada llamada a Lua corta a los 50 ms (gancho por instrucciones). |
+| `term-core` para Lua (pendiente de revisión del usuario) | `ModuleRegistry::command_prefix("lua.")`: un comando sin dueño exacto que empieza por un prefijo registrado va a ese módulo. `ModuleRegistry::subscribe("*")`: recibe todos los eventos del bus. `Effect::BindKey(KeyChord, Command)`: atajo en tiempo de ejecución; `[keys]` de `config.toml` gana; se borran al recargar la config y el módulo los vuelve a pedir en `start`. |
 
 ## 6. Configuración y temas
 

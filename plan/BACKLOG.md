@@ -69,9 +69,10 @@ Diseño de referencia: `plan/ARQUITECTURA.md` (las secciones se citan como §N).
 
 ## Ola 4: extras
 
-| Id | Qué | Criterio observable | Estado |
-|---|---|---|---|
-| X-1 | `mod-usage`: panel de uso (tokens, tareas, modelos, agentes; Claude, codex y agy) como `assets/HXqFtqPXgAAf9KE.jpeg`, en capa superpuesta, pestaña o barra inferior | `termctl run usage.open` lo abre; `esc` lo cierra; filtros 7/30/90 días con ratón y teclado | abierto |
-| X-2 | `mod-video`: reproductor con `ffmpeg` en proceso aparte; play/pausa, fotograma a fotograma, velocidad | `termctl run video.open <f>.webm` | abierto |
-| X-3 | Grabaciones asciinema `.cast` reproducidas por `term-vt` | `.cast` de prueba se ve igual que en vivo | abierto |
-| X-4 | `mod-script`: Lua (`mlua`) | comando definido en Lua funciona; presupuestos §9 iguales con y sin el módulo | abierto |
+| Id | Qué | Dueño | Criterio observable | Estado |
+|---|---|---|---|---|
+| X-1a | `mod-usage`: índice de uso (`UsageStats`) desde Claude Code, codex y agy | agy | test con ficheros de ejemplo de las tres fuentes da las filas esperadas; leer solo lo nuevo de un fichero que crece; 0 lecturas en reposo | abierto |
+| X-1b | `mod-usage`: panel `usage-panel` como `assets/HXqFtqPXgAAf9KE.jpeg` en capa superpuesta, pestaña o zona | agy | `termctl run usage.open` lo abre; `esc` lo cierra; filtros 7/30/90/Todo con ratón y teclado; captura en vivo | abierto |
+| X-2 | `mod-video`: reproductor con `ffmpeg` en proceso aparte; play/pausa, fotograma a fotograma, velocidad | agy | `termctl run video.open <f>.webm` | abierto |
+| X-3 | Grabaciones asciinema `.cast` reproducidas por `term-vt` (`mod-video`, componente `cast`) | agy | `termctl run cast.open x.cast`; la rejilla final es igual a la de pasar los mismos bytes de golpe | abierto |
+| X-4 | `mod-script`: Lua (`mlua`); espera revisión del contrato de `term-core` (ARQUITECTURA §5, ola 4) | agy | comando definido en Lua funciona; presupuestos §9 iguales con y sin el módulo | abierto |
