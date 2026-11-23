@@ -67,6 +67,7 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 - 2026-11-23 15:30: tanda 3c integrada (C-0 tab.new con entorno, C-1 enjambre.sh, C-2 worktrees.sh, C-3 CI por panel, C-4 launch/resume). Ola 3 hecha salvo F-11 (en pausa). Pendientes menores: pintar ci y color de cuenta en la barra lateral, N-1 notify-send huérfano, N-2 relayout pierde pestañas.
 - 2026-11-23 17:50: ola 4 diseñada y aprobada (ARQUITECTURA §5). X-3 integrado (mod-video, .cast; 66d0cc7, en vivo OK). X-1a/X-1b con encargo y worktree pero sin lanzar (el control de permisos bloqueó `bus ask`). X-4 espera que el usuario revise el contrato de term-core.
 - 2026-11-23 18:40: agotada la bolsa Claude de agy (semanal; vuelve en ~162 h, hacia el 30-nov). X-4 sigue con Gemini Neon. X-2: verificador con 1 FALLA (VRAM, ~120 texturas vivas por vídeo); propuesta de contrato V-1 (Image::next con version) pendiente del usuario.
+- 2026-11-23 19:10: ola 4 integrada salvo V-1 (agy-3, una textura por vídeo): X-1a índice de uso (Claude, codex y agy con tokens desde brain/*/transcript.jsonl), X-1b panel de uso, X-2 vídeo, X-3 .cast, X-4 Lua (50 ms y 256 MiB, contrato term-core command_prefix/subscribe(*)/BindKey). Banco con carga 18,5: arranque 710-720 ms con y sin Lua (antes 180 ms en reposo): repetir con la máquina en reposo.
 
 ### Cierre de la sesión 2026-11-22 (para retomar)
 - **Hecho**: ola 0 salvo B-4; ola 1 salvo T-9 (`grep` en `BACKLOG.md`: 15/40). `main` en verde (`tools/ci.sh`).

@@ -15,7 +15,5 @@ Se edita y commitea **antes** de lanzar y al terminar un agente. Si unas rutas a
 | Agente | Orquestador | Encargo | Rutas | Worktree | Desde |
 |---|---|---|---|---|---|
 | agy-3 | claude principal | V-1 | `crates/term-core/src/scene.rs`, `crates/term-render/`, `modules/mod-video/` | `~/dev/terminal-wt/agy-3` (`agy/v1-image-version`) | 2026-11-23 18:00 |
-| agy-4 | claude principal | X-4 | `modules/mod-script/`, contrato en `term-core` y su uso en `term-app` | `~/dev/terminal-wt/agy-4` (`agy/x4-lua`) | 2026-11-23 18:00 |
-| agy-2 | claude principal | X-1b | `modules/mod-usage/src/panel/`, `crates/term-widgets/` | `~/dev/terminal-wt/agy-2` (`agy/x1b-usage-panel`) | 2026-11-23 17:30 |
 
 ## Avisos
