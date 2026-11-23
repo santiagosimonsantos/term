@@ -29,6 +29,7 @@ trinquete, tests) + `tools/deps-check` (a crear en la ola 0).
 | Tope de uso | sin tope para codex y agy; claude mantiene la guardia de 5 h de la skill |
 | Modelos | codex `gpt-6-luna` esfuerzo `high`; agy `gemini-4-hydrogen-high`. Subir a `gemini-4-neon-high` (agy) o `xhigh` (codex) en encargos difíciles (render/wgpu, VT, PTY) o si no pasan verificación; Argon solo como reserva si se agota el 5 h de Gemini. Se fija en `.agentbus/config.json`. Prueba de coste: misma tarea, 13/13 los tres; Hydrogen ≈0,13 % semanal y 67 s, Neon ≈0,21 % y 96 s, Argon ≈1 % de su bolsa y 113 s (2026-11-22, n=1) |
 | Contratos `term-core` | aprobados (2026-11-22): `serde_json` en el núcleo, tokens con respaldo a otro token, `cmd` = Super, módulos sin closures, `Stack` con `header` para las pestañas |
+| Agentes en paralelo | los que el orquestador considere necesarios; varias instancias de codex/agy con worktree `<agente>-<n>` (2026-11-23) |
 | Forma de trabajo | plan escrito y aprobado antes de código; contratos de `term-core` revisados por el usuario |
 
 ## Estado

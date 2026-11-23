@@ -51,6 +51,6 @@ que llames a `bus send` para contestar. Usa `bus send` solo para avisar a un ter
 - Sin secretos ni datos de cuentas en git, logs ni capturas. Sin ids de ticket en el código.
 
 ## Git
-- Sin remoto: trabajas en tu worktree `~/dev/terminal-wt/<agente>`, rama `<agente>/<slug>`, commits pequeños de tus rutas.
+- Trabajas en tu worktree `~/dev/terminal-wt/<agente>` (o `<agente>-<n>` si hay varias instancias tuyas), rama `<agente>/<slug>`, commits pequeños de tus rutas. Solo claude sube a `origin`.
 - Solo claude integra en `main` (`git merge --ff-only`). Nunca reescribas historia, nunca `git stash`, nunca force.
 - Sin atribución a ninguna IA en commits (ni co-autor). Asunto de commit en inglés; documentos en español.
