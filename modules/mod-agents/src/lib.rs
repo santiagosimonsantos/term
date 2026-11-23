@@ -27,6 +27,16 @@ struct Pane {
     branch: Option<String>,
     state: String,
     since: u64,
+    git_root: Option<PathBuf>,
+    ci: Option<CiStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CiStatus {
+    ok: bool,
+    failed: Option<String>,
+    ts: u64,
+    stale: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -283,12 +293,29 @@ fn start_monitor(
                 return;
             }
             update_from_dir(&dir, &shared, &waker);
+            let mut ci_watches = BTreeSet::new();
+            reconcile_ci_watches(&mut watcher, &shared, &mut ci_watches);
             let mut next_scan = Instant::now() + COLLISION_SCAN_INTERVAL;
             while !thread_stop.load(std::sync::atomic::Ordering::SeqCst) {
                 let wait = next_scan.saturating_duration_since(Instant::now());
                 match rx.recv_timeout(wait) {
                     Ok(_) if thread_stop.load(std::sync::atomic::Ordering::SeqCst) => break,
-                    Ok(Ok(_)) => update_from_dir(&dir, &shared, &waker),
+                    Ok(Ok(event)) => {
+                        let synthetic = event.paths.is_empty();
+                        if synthetic
+                            || event
+                                .paths
+                                .iter()
+                                .any(|path| path.parent() == Some(dir.as_path()))
+                        {
+                            update_from_dir(&dir, &shared, &waker);
+                        }
+                        let roots = ci_event_roots(&event, &shared);
+                        if !roots.is_empty() {
+                            refresh_ci_status(&shared, &waker, &roots);
+                        }
+                        reconcile_ci_watches(&mut watcher, &shared, &mut ci_watches);
+                    }
                     Ok(Err(_)) => eprintln!("mod-agents: state watch failed"),
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         update_collisions(&shared, &waker);
@@ -304,6 +331,23 @@ fn start_monitor(
         wake: tx,
         thread: Some(thread),
     })
+}
+
+fn ci_event_roots(event: &Event, shared: &Arc<Mutex<Shared>>) -> BTreeSet<PathBuf> {
+    let roots: BTreeSet<_> = shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .panes
+        .values()
+        .filter_map(|pane| pane.git_root.clone())
+        .collect();
+    roots
+        .into_iter()
+        .filter(|root| {
+            let result = root.join("target/ci/result.json");
+            event.paths.iter().any(|path| path == &result)
+        })
+        .collect()
 }
 
 fn update_from_dir(dir: &Path, shared: &Arc<Mutex<Shared>>, waker: &term_core::Waker) {
@@ -327,6 +371,88 @@ fn update_from_dir(dir: &Path, shared: &Arc<Mutex<Shared>>, waker: &term_core::W
         drop(state);
         waker.wake();
     }
+}
+
+fn reconcile_ci_watches(
+    watcher: &mut notify::RecommendedWatcher,
+    shared: &Arc<Mutex<Shared>>,
+    watched: &mut BTreeSet<PathBuf>,
+) {
+    let roots: BTreeSet<_> = shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .panes
+        .values()
+        .filter_map(|pane| pane.git_root.clone())
+        .collect();
+    let desired: BTreeSet<_> = roots
+        .into_iter()
+        .map(|root| {
+            if root.join("target/ci").is_dir() {
+                root.join("target/ci")
+            } else if root.join("target").is_dir() {
+                root.join("target")
+            } else {
+                root
+            }
+        })
+        .collect();
+    for dir in watched.difference(&desired) {
+        let _ = watcher.unwatch(dir);
+    }
+    for dir in desired.difference(watched) {
+        let _ = watcher.watch(dir, RecursiveMode::NonRecursive);
+    }
+    *watched = desired;
+}
+
+fn refresh_ci_status(
+    shared: &Arc<Mutex<Shared>>,
+    waker: &term_core::Waker,
+    roots: &BTreeSet<PathBuf>,
+) {
+    let previous = shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .panes
+        .clone();
+    let mut panes = previous.clone();
+    for pane in panes.values_mut() {
+        if pane
+            .git_root
+            .as_ref()
+            .is_some_and(|root| roots.contains(root))
+        {
+            pane.ci = pane.git_root.as_deref().and_then(read_ci_status);
+        }
+    }
+    let mut state = shared
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if state.panes == panes {
+        return;
+    }
+    state.panes = panes;
+    state.pending = Some(state_payload(&state.panes, &state.collisions));
+    drop(state);
+    waker.wake();
+}
+
+fn read_ci_status(root: &Path) -> Option<CiStatus> {
+    let value: Value =
+        serde_json::from_slice(&fs::read(root.join("target/ci/result.json")).ok()?).ok()?;
+    let head = run_git(root, &["rev-parse", "HEAD"])?;
+    let head = std::str::from_utf8(&head).ok()?.trim();
+    Some(CiStatus {
+        ok: value.get("ok")?.as_bool()?,
+        failed: match value.get("failed")? {
+            Value::Null => None,
+            Value::String(failed) => Some(failed.clone()),
+            _ => return None,
+        },
+        ts: value.get("ts")?.as_u64()?,
+        stale: value.get("sha")?.as_str()? != head,
+    })
 }
 
 fn update_collisions(shared: &Arc<Mutex<Shared>>, waker: &term_core::Waker) {
@@ -608,6 +734,7 @@ fn read_panes(
             .and_then(|value| parse_pane(slot, &value))
         {
             Some(pane) => {
+                let pane = with_ci(pane, previous.get(&slot));
                 panes.insert(slot, pane);
             }
             None => {
@@ -649,7 +776,35 @@ fn parse_pane(slot: u64, value: &Value) -> Option<Pane> {
         branch: text("branch"),
         state: state.into(),
         since,
+        git_root: None,
+        ci: None,
     })
+}
+
+fn with_ci(mut pane: Pane, previous: Option<&Pane>) -> Pane {
+    if let Some(previous) = previous.filter(|previous| pane_source_eq(&pane, previous)) {
+        pane.git_root = previous.git_root.clone();
+        pane.ci = previous.ci.clone();
+        return pane;
+    }
+    pane.git_root = pane.cwd.as_deref().and_then(|cwd| {
+        let output = run_git(Path::new(cwd), &["rev-parse", "--show-toplevel"])?;
+        Some(PathBuf::from(std::str::from_utf8(&output).ok()?.trim()))
+    });
+    pane.ci = pane.git_root.as_deref().and_then(read_ci_status);
+    pane
+}
+
+fn pane_source_eq(left: &Pane, right: &Pane) -> bool {
+    left.agent == right.agent
+        && left.account == right.account
+        && left.model == right.model
+        && left.effort == right.effort
+        && left.context_pct == right.context_pct
+        && left.cwd == right.cwd
+        && left.branch == right.branch
+        && left.state == right.state
+        && left.since == right.since
 }
 
 fn parse_layout(payload: &Value) -> HashMap<u64, PaneLocation> {
@@ -707,6 +862,17 @@ fn state_payload(panes: &BTreeMap<u64, Pane>, collisions: &[Collision]) -> Value
             add_optional(&mut value, "branch", &pane.branch);
             value.insert("state".into(), json!(pane.state));
             value.insert("since".into(), json!(pane.since));
+            if let Some(ci) = &pane.ci {
+                let mut ci_value = json!({
+                    "ok": ci.ok,
+                    "failed": ci.failed,
+                    "ts": ci.ts,
+                });
+                if ci.stale {
+                    ci_value["stale"] = json!(true);
+                }
+                value.insert("ci".into(), ci_value);
+            }
             (slot.to_string(), Value::Object(value))
         })
         .collect();
@@ -777,6 +943,8 @@ mod tests {
             branch: None,
             state: "working".into(),
             since: 1,
+            git_root: None,
+            ci: None,
         }
     }
 
@@ -848,6 +1016,97 @@ mod tests {
         update_from_dir(&dir, &shared, &waker);
         assert_eq!(wakes.load(Ordering::SeqCst), 1);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ci_status_matches_head_marks_stale_and_is_absent_without_result() {
+        let root = tmp();
+        git(&root, &["init", "--quiet"]);
+        git(&root, &["config", "user.name", "Term Test"]);
+        git(
+            &root,
+            &["config", "user.email", "term-test@example.invalid"],
+        );
+        fs::write(root.join("tracked"), "test\n").unwrap();
+        git(&root, &["add", "tracked"]);
+        git(&root, &["commit", "--quiet", "-m", "initial"]);
+        let head = String::from_utf8(git(&root, &["rev-parse", "HEAD"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+        let result_dir = root.join("target/ci");
+        fs::create_dir_all(&result_dir).unwrap();
+        let result = result_dir.join("result.json");
+        fs::write(
+            &result,
+            json!({"sha": head, "ok": true, "failed": null, "ts": 42}).to_string(),
+        )
+        .unwrap();
+
+        let mut pane = agent_pane(&root);
+        pane = with_ci(pane, None);
+        assert_eq!(
+            state_payload(&BTreeMap::from([(1, pane.clone())]), &[])["panes"]["1"]["ci"],
+            json!({"ok": true, "failed": null, "ts": 42})
+        );
+
+        fs::write(
+            &result,
+            json!({"sha": "different", "ok": false, "failed": "test", "ts": 43}).to_string(),
+        )
+        .unwrap();
+        pane.ci = read_ci_status(&root);
+        assert_eq!(
+            state_payload(&BTreeMap::from([(1, pane.clone())]), &[])["panes"]["1"]["ci"],
+            json!({"ok": false, "failed": "test", "ts": 43, "stale": true})
+        );
+
+        fs::remove_file(result).unwrap();
+        pane.ci = read_ci_status(&root);
+        assert!(
+            state_payload(&BTreeMap::from([(1, pane)]), &[])["panes"]["1"]
+                .get("ci")
+                .is_none()
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unchanged_ci_refresh_does_not_wake() {
+        let root = tmp();
+        git(&root, &["init", "--quiet"]);
+        git(&root, &["config", "user.name", "Term Test"]);
+        git(
+            &root,
+            &["config", "user.email", "term-test@example.invalid"],
+        );
+        fs::write(root.join("tracked"), "test\n").unwrap();
+        git(&root, &["add", "tracked"]);
+        git(&root, &["commit", "--quiet", "-m", "initial"]);
+        let head = String::from_utf8(git(&root, &["rev-parse", "HEAD"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+        let result_dir = root.join("target/ci");
+        fs::create_dir_all(&result_dir).unwrap();
+        fs::write(
+            result_dir.join("result.json"),
+            json!({"sha": head, "ok": true, "failed": null, "ts": 42}).to_string(),
+        )
+        .unwrap();
+        let pane = with_ci(agent_pane(&root), None);
+        let shared = Arc::new(Mutex::new(Shared {
+            panes: BTreeMap::from([(1, pane)]),
+            ..Shared::default()
+        }));
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wake_count = wakes.clone();
+        let waker = Waker::new(move || {
+            wake_count.fetch_add(1, Ordering::SeqCst);
+        });
+        refresh_ci_status(&shared, &waker, &BTreeSet::from([root.clone()]));
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
