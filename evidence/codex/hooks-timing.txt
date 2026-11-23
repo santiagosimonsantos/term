@@ -3,5 +3,5 @@ Medición de term-hook.sh
 Fecha: 2026-11-23
 Entrada: evento sintético UserPromptSubmit, TERM_PANE=7, estado temporal vacío al inicio.
 Método: 100 invocaciones de `sh tools/hooks/term-hook.sh`; reloj monotónico del proceso de medida, desde antes del spawn hasta la salida del hook.
-Resultado (ms): media 9.74; mediana 9.82; p95 13.71; máximo 14.72.
-Fuente: ejecución local repetida en este worktree; el tiempo incluye shell, jq, escritura y mv.
+Resultado (ms): media 15.57; mediana 15.69; p95 20.54; máximo 22.74.
+Fuente: ejecución local repetida en este worktree; el tiempo incluye shell, dos invocaciones de jq, escritura y mv. Las medidas de cola incluyen planificación del proceso y pueden superar 20 ms.
