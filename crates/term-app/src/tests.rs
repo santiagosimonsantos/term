@@ -219,8 +219,10 @@ fn app_notify_queues_a_notification_for_the_focused_pane() {
     assert!(app.run(Command::parse("app.notify").unwrap()).is_err());
     app.run(Command::parse("app.notify hello big world").unwrap())
         .unwrap();
-    let [Effect::Notify { title, body, slot }] = app.take_outbox().try_into().unwrap() else {
-        panic!("expected one notification");
+    let out = app.take_outbox();
+    assert_eq!(out.len(), 1);
+    let Effect::Notify { title, body, slot } = &out[0] else {
+        panic!("expected a notification");
     };
     assert_eq!((title.as_str(), body.as_str()), ("hello", "big world"));
     assert!(slot.is_some());
